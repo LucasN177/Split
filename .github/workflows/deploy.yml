@@ -57,8 +57,7 @@ jobs:
     - name: Publish
       run: dotnet publish Split.csproj -c Release -o release
 
-    - name: Update base href
-      run: sed -i 's/<base href="\/" \/>/<base href="\/Split\/" \/>/' release/wwwroot/index.html
+    # Custom Domain: App liegt im Root, <base href="/" /> bleibt unverändert
 
     - name: Copy index.html to 404.html
       run: cp release/wwwroot/index.html release/wwwroot/404.html
