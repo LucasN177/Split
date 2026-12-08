@@ -9,7 +9,9 @@
 //
 // Benötigte Secrets (supabase secrets set …):
 //   VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT (z.B. mailto:du@example.com)
-//   APP_URL (z.B. https://<user>.github.io/Split/)
+//   APP_URL (z.B. https://split.example.com/)
+//   WEBHOOK_SECRET (beliebiger langer Zufallswert; der Webhook muss ihn im Header
+//     "x-webhook-secret" mitsenden, sonst wird die Anfrage abgelehnt)
 // SUPABASE_URL und SUPABASE_SERVICE_ROLE_KEY stellt Supabase automatisch bereit.
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
@@ -33,17 +35,44 @@ webpush.setVapidDetails(
 );
 
 const appUrl = (Deno.env.get("APP_URL") ?? "./").replace(/\/?$/, "/");
+const webhookSecret = Deno.env.get("WEBHOOK_SECRET") ?? "";
+
+// Vergleich in konstanter Zeit, damit das Secret nicht über Antwortzeiten erraten werden kann
+const safeEqual = (a: string, b: string) => {
+  const left = new TextEncoder().encode(a);
+  const right = new TextEncoder().encode(b);
+  if (left.length !== right.length) return false;
+  let diff = 0;
+  for (let i = 0; i < left.length; i++) diff |= left[i] ^ right[i];
+  return diff === 0;
+};
+
+// Nachgeholte wiederkehrende Ausgaben (Startdatum in der Vergangenheit) nicht einzeln melden
+const isBackfilledRecurring = (record: Record<string, unknown>) => {
+  if (!record.recurring_id || typeof record.expense_date !== "string") return false;
+  const yesterday = new Date();
+  yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+  return record.expense_date < yesterday.toISOString().slice(0, 10);
+};
 
 const money = (amount: unknown, currency: string) =>
   new Intl.NumberFormat("de-DE", { style: "currency", currency }).format(Number(amount));
 
 Deno.serve(async (req) => {
+  // Ohne gesetztes Secret keine Anfragen annehmen (Funktion läuft mit --no-verify-jwt)
+  if (!webhookSecret || !safeEqual(req.headers.get("x-webhook-secret") ?? "", webhookSecret)) {
+    return new Response("Nicht autorisiert", { status: 401 });
+  }
+
   const payload = (await req.json()) as WebhookPayload;
-  if (payload.type !== "INSERT") {
+  if (payload.type !== "INSERT" || !["split_expenses", "split_settlements"].includes(payload.table)) {
     return new Response("ignoriert", { status: 200 });
   }
 
   const record = payload.record;
+  if (payload.table === "split_expenses" && isBackfilledRecurring(record)) {
+    return new Response("nachgeholte Ausgabe – keine Benachrichtigung", { status: 200 });
+  }
   const groupId = record.group_id as string;
   const createdBy = record.created_by as string | null;
 
@@ -62,7 +91,7 @@ Deno.serve(async (req) => {
   const nameOf = (memberId: unknown) =>
     members?.find((m) => m.id === memberId)?.display_name ?? "Jemand";
 
-  // Wiederkehrende Ausgaben haben keinen menschlichen Ersteller → alle benachrichtigen
+  // Den Ersteller nicht benachrichtigen (bei wiederkehrenden Ausgaben: Ersteller der Vorlage)
   const recipients = (members ?? [])
     .map((m) => m.user_id as string | null)
     .filter((id): id is string => !!id && id !== createdBy);

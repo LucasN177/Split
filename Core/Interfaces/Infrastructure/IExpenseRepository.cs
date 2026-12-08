@@ -9,8 +9,11 @@ public interface IExpenseRepository
 
     public Task<IResponse<List<ExpenseShareDto>>> GetShares(IReadOnlyCollection<string> expenseIds);
 
-    /// <summary>Speichert Ausgabe und Aufteilung atomar (RPC split_save_expense). Gibt die ID zurück.</summary>
-    public Task<IResponse<string>> SaveExpense(ExpenseDto expense, List<ExpenseShareDto> shares);
+    /// <summary>
+    /// Speichert Ausgabe und Aufteilung atomar (RPC split_save_expense). Gibt die ID zurück.
+    /// <paramref name="clientRef"/>: ID einer offline erfassten Ausgabe – wurde sie schon übertragen, wird sie nicht doppelt angelegt.
+    /// </summary>
+    public Task<IResponse<string>> SaveExpense(ExpenseDto expense, List<ExpenseShareDto> shares, string? clientRef = null);
 
     public Task<IResponse> DeleteExpense(string expenseId);
 

@@ -33,10 +33,25 @@ public static class RepeatInterval
         _ => "Monatlich"
     };
 
-    public static DateTime Next(DateTime date, string interval) => interval switch
+    /// <summary>
+    /// Nächster Termin. Monatlich/jährlich wird der Ankertag beibehalten (31.01. → 28.02. → 31.03.).
+    /// Gleiche Regel wie die Datenbankfunktion split_next_occurrence.
+    /// </summary>
+    public static DateTime Next(DateTime date, string interval, int? anchorDay = null)
     {
-        Weekly => date.AddDays(7),
-        Yearly => date.AddYears(1),
-        _ => date.AddMonths(1)
-    };
+        if (interval == Weekly)
+            return date.AddDays(7);
+
+        var month = new DateTime(date.Year, date.Month, 1).AddMonths(interval == Yearly ? 12 : 1);
+        var day = Math.Min(anchorDay ?? date.Day, DateTime.DaysInMonth(month.Year, month.Month));
+        return month.AddDays(day - 1);
+    }
+
+    /// <summary>Erster Termin am oder nach <paramref name="from"/>, ausgehend vom bisherigen Termin.</summary>
+    public static DateTime NextOnOrAfter(DateTime date, string interval, int? anchorDay, DateTime from)
+    {
+        while (date < from)
+            date = Next(date, interval, anchorDay);
+        return date;
+    }
 }

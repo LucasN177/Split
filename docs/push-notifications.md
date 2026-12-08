@@ -29,11 +29,14 @@ Mit der [Supabase CLI](https://supabase.com/docs/guides/cli):
 ```bash
 supabase login
 supabase link --project-ref <projekt-ref>
-supabase secrets set VAPID_PUBLIC_KEY=<öffentlich> VAPID_PRIVATE_KEY=<privat> VAPID_SUBJECT=mailto:<deine-mail> APP_URL=https://<user>.github.io/Split/
+supabase secrets set VAPID_PUBLIC_KEY=<öffentlich> VAPID_PRIVATE_KEY=<privat> VAPID_SUBJECT=mailto:<deine-mail> APP_URL=https://<deine-domain>/ WEBHOOK_SECRET=<langer-zufallswert>
 supabase functions deploy split-notify --no-verify-jwt
 ```
 
 Der Code liegt in `supabase/functions/split-notify/index.ts`.
+
+`WEBHOOK_SECRET` ist Pflicht: Die Funktion lehnt jede Anfrage ab, die das Secret nicht im Header
+`x-webhook-secret` mitschickt. Einen Zufallswert erzeugt z.B. `openssl rand -hex 32`.
 
 ## 4. Database Webhooks anlegen
 
@@ -43,6 +46,8 @@ Supabase Dashboard → Database → Webhooks → *Create a new hook* (zweimal):
 |-----------------------|---------------------|--------|------------------------|----------------|
 | split_notify_expense  | `split_expenses`    | Insert | Supabase Edge Function | `split-notify` |
 | split_notify_payment  | `split_settlements` | Insert | Supabase Edge Function | `split-notify` |
+
+Bei beiden Webhooks unter **HTTP Headers** einen Header `x-webhook-secret` mit dem Wert von `WEBHOOK_SECRET` ergänzen.
 
 ## 5. Aktivieren
 

@@ -4,12 +4,13 @@
 @inject IAuthService AuthService
 @inject ConnectivityService Connectivity
 @inject IJSRuntime JS
+@implements IDisposable
 
 <MudDialog>
     <TitleContent>
         <MudText Typo="Typo.h6">
-            <MudIcon Icon="@Icons.Material.Filled.Receipt" Class="mr-2" Style="vertical-align: middle;" />
-            @(IsNew ? "Neue Ausgabe" : "Ausgabe bearbeiten")
+            <MudIcon Icon="@(IsRecurringEdit ? Icons.Material.Filled.Repeat : Icons.Material.Filled.Receipt)" Class="mr-2" Style="vertical-align: middle;" />
+            @(IsRecurringEdit ? "Wiederkehrende Ausgabe bearbeiten" : IsNew ? "Neue Ausgabe" : "Ausgabe bearbeiten")
         </MudText>
     </TitleContent>
     <DialogContent>
@@ -17,9 +18,15 @@
         {
             <MudAlert Severity="Severity.Error" Dense="true" Class="mb-4">@_error</MudAlert>
         }
-        @if (!Connectivity.IsOnline && IsNew)
+        @if (IsRecurringEdit && !Recurring!.Active)
         {
-            <MudAlert Severity="Severity.Info" Dense="true" Class="mb-4">Du bist offline – die Ausgabe wird gespeichert, sobald wieder eine Verbindung besteht.</MudAlert>
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-4">
+                Diese wiederkehrende Ausgabe ist pausiert. Nach dem Speichern kannst du sie in der Liste fortsetzen.
+            </MudAlert>
+        }
+        @if (!Connectivity.IsOnline && !IsRecurringEdit)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" Class="mb-4">Du bist offline – die Änderung wird übertragen, sobald wieder eine Verbindung besteht.</MudAlert>
         }
 
         <MudGrid Spacing="2">
@@ -34,8 +41,10 @@
                                  Adornment="Adornment.End" AdornmentText="@Money.Symbol(_currency)" />
             </MudItem>
             <MudItem xs="5" sm="3">
-                <MudSelect T="string" Value="_currency" ValueChanged="OnCurrencyChanged" Label="Währung" Variant="Variant.Outlined">
-                    @foreach (var currency in Money.Currencies)
+                @* Wiederkehrende Ausgaben werden immer in der Gruppenwährung gespeichert *@
+                <MudSelect T="string" Value="_currency" ValueChanged="OnCurrencyChanged" Label="Währung" Variant="Variant.Outlined"
+                           Disabled="_repeat">
+                    @foreach (var currency in Money.CurrenciesWith(_currency, GroupCurrency))
                     {
                         <MudSelectItem Value="@currency">@currency</MudSelectItem>
                     }
@@ -43,7 +52,8 @@
             </MudItem>
             <MudItem xs="12" sm="4">
                 <MudDatePicker Date="_model.ExpenseDate" DateChanged="d => _model.ExpenseDate = d ?? DateTime.Today"
-                               Label="@(_repeat ? "Erste Ausführung" : "Datum")" Variant="Variant.Outlined" Culture="Money.Culture" DateFormat="dd.MM.yyyy" />
+                               Label="@(IsRecurringEdit ? "Nächste Ausführung" : _repeat ? "Erste Ausführung" : "Datum")"
+                               Variant="Variant.Outlined" Culture="Money.Culture" DateFormat="dd.MM.yyyy" />
             </MudItem>
 
             @if (IsForeign)
@@ -136,7 +146,9 @@
             <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mt-3" Wrap="Wrap.Wrap">
                 @if (!string.IsNullOrEmpty(_model.ReceiptPath))
                 {
-                    <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Image" Size="Size.Small" OnClick="OpenReceipt">Beleg ansehen</MudButton>
+                    <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Image" Size="Size.Small" OnClick="OpenReceipt"
+                               Disabled="@(!Connectivity.IsOnline)">Beleg ansehen</MudButton>
+                    @* Die Datei wird erst beim Speichern gelöscht, damit Abbrechen nichts kaputt macht *@
                     <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" aria-label="Beleg entfernen" OnClick="() => _model.ReceiptPath = null" />
                 }
                 else
@@ -155,10 +167,17 @@
         }
 
         @* ---------- Wiederholung ---------- *@
-        @if (IsNew && Connectivity.IsOnline)
+        @if ((IsNew && Connectivity.IsOnline) || IsRecurringEdit)
         {
             <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="3" Class="mt-4" Wrap="Wrap.Wrap">
-                <MudSwitch T="bool" @bind-Value="_repeat" Color="Color.Primary" Label="Wiederholen" />
+                @if (IsRecurringEdit)
+                {
+                    <MudText Typo="Typo.body2">Wiederholen</MudText>
+                }
+                else
+                {
+                    <MudSwitch T="bool" Value="_repeat" ValueChanged="OnRepeatChanged" Color="Color.Primary" Label="Wiederholen" />
+                }
                 @if (_repeat)
                 {
                     <div style="width: 10rem;">
@@ -180,12 +199,12 @@
         }
     </DialogContent>
     <DialogActions>
-        @if (!IsNew && Details.CanDelete(Expense!.CreatedBy))
+        @if (!IsNew && Details.CanDelete(IsRecurringEdit ? Recurring!.CreatedBy : Expense!.CreatedBy))
         {
             <MudButton Color="Color.Error" StartIcon="@Icons.Material.Filled.Delete" OnClick="Delete" Disabled="_busy" Class="mr-auto">Löschen</MudButton>
         }
-        <MudButton OnClick="() => MudDialog.Cancel()">Abbrechen</MudButton>
-        <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(_busy || _uploading)" OnClick="Save">Speichern</MudButton>
+        <MudButton OnClick="() => MudDialog.Cancel()" Disabled="@(_busy || _uploading)">Abbrechen</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(_busy || _uploading || (IsRecurringEdit && !Connectivity.IsOnline))" OnClick="Save">Speichern</MudButton>
     </DialogActions>
 </MudDialog>
 
@@ -198,6 +217,15 @@
 
     /// <summary>Bestehende Ausgabe zum Bearbeiten – null für eine neue Ausgabe.</summary>
     [Parameter] public ExpenseDto? Expense { get; set; }
+
+    /// <summary>Bestehende wiederkehrende Ausgabe (Vorlage) zum Bearbeiten.</summary>
+    [Parameter] public RecurringExpenseDto? Recurring { get; set; }
+
+    /// <summary>Belege, die in diesem Dialog hochgeladen wurden (werden bei Abbruch wieder gelöscht).</summary>
+    private readonly List<string> _uploaded = [];
+    private bool _saved;
+    private bool _committing;
+    private bool _disposed;
 
     private ExpenseDto _model = new();
     private string _mode = SplitMode.Equal;
@@ -213,7 +241,8 @@
     private bool _loadingRate;
     private string? _error;
 
-    private bool IsNew => Expense is null;
+    private bool IsNew => Expense is null && Recurring is null;
+    private bool IsRecurringEdit => Recurring is not null;
     private string GroupCurrency => Details.Group.Currency;
     private bool IsForeign => _currency != GroupCurrency;
 
@@ -301,6 +330,30 @@
                 _values[share.MemberId] = _mode is SplitMode.Percent or SplitMode.Shares ? share.Weight ?? 0 : share.Amount;
             }
         }
+        else if (Recurring is not null)
+        {
+            _repeat = true;
+            _interval = Recurring.RepeatInterval;
+            _mode = Recurring.SplitMode;
+            _inputAmount = Recurring.Amount;
+            _model = new ExpenseDto
+            {
+                GroupId = Recurring.GroupId,
+                Title = Recurring.Title,
+                Amount = Recurring.Amount,
+                PaidBy = Recurring.PaidBy,
+                Category = Recurring.Category,
+                ExpenseDate = Recurring.NextDate
+            };
+
+            // Nur Anteile von Mitgliedern übernehmen, die es noch gibt
+            foreach (var share in Recurring.Shares.Where(s => Details.Members.Any(m => m.Id == s.MemberId)))
+            {
+                if (share.Amount > 0 || share.Weight > 0)
+                    _selected.Add(share.MemberId);
+                _values[share.MemberId] = _mode is SplitMode.Percent or SplitMode.Shares ? share.Weight ?? 0 : share.Amount;
+            }
+        }
         else
         {
             _model.GroupId = Details.Group.Id;
@@ -311,6 +364,18 @@
     }
 
     private void OnAmountChanged(decimal value) => _inputAmount = Math.Round(value, 2);
+
+    private void OnRepeatChanged(bool repeat)
+    {
+        _repeat = repeat;
+        if (repeat && IsForeign)
+        {
+            // Wiederkehrende Ausgaben in der Gruppenwährung erfassen (der Kurs ändert sich jeden Monat)
+            _inputAmount = GroupAmount;
+            _currency = GroupCurrency;
+            _rate = 1;
+        }
+    }
 
     private async Task OnCurrencyChanged(string currency)
     {
@@ -378,10 +443,20 @@
             using var memory = new MemoryStream();
             await stream.CopyToAsync(memory);
             var result = await ExpenseService.UploadReceipt(Details.Group.Id, memory.ToArray(), file.Name, file.ContentType);
-            if (result.IsSuccess)
+            if (result.IsSuccess && _disposed)
+            {
+                // Dialog wurde während des Uploads geschlossen
+                _ = ExpenseService.DeleteReceipt(result.Data!);
+            }
+            else if (result.IsSuccess)
+            {
                 _model.ReceiptPath = result.Data;
+                _uploaded.Add(result.Data!);
+            }
             else
+            {
                 _error = $"Upload fehlgeschlagen: {result.ErrorMessage}";
+            }
         }
         finally
         {
@@ -391,11 +466,30 @@
 
     private async Task OpenReceipt()
     {
+        // Fenster noch innerhalb des Klicks öffnen, sonst blockieren Safari/iOS es als Popup
+        var window = await JS.InvokeAsync<IJSObjectReference?>("split.openBlank");
         var result = await ExpenseService.GetReceiptUrl(_model.ReceiptPath!);
         if (result.IsSuccess)
-            await JS.InvokeVoidAsync("open", result.Data, "_blank");
+        {
+            await JS.InvokeVoidAsync("split.navigateWindow", window, result.Data);
+        }
         else
+        {
+            await JS.InvokeVoidAsync("split.closeWindow", window);
             _error = result.ErrorMessage;
+        }
+        if (window is not null)
+            await window.DisposeAsync();
+    }
+
+    /// <summary>Beim Schließen ohne Speichern hochgeladene Belege wieder entfernen.</summary>
+    public void Dispose()
+    {
+        _disposed = true;
+        // Während des Speicherns geschlossen: Der Beleg gehört evtl. schon zur gespeicherten Ausgabe
+        if (_saved || _committing) return;
+        foreach (var path in _uploaded)
+            _ = ExpenseService.DeleteReceipt(path);
     }
 
     private async Task Save()
@@ -413,6 +507,7 @@
         {
             var recurring = new RecurringExpenseDto
             {
+                Id = Recurring?.Id ?? string.Empty,
                 GroupId = Details.Group.Id,
                 Title = _model.Title,
                 Amount = _model.Amount,
@@ -420,18 +515,38 @@
                 Category = _model.Category,
                 SplitMode = _mode,
                 RepeatInterval = _interval,
-                NextDate = _model.ExpenseDate
+                NextDate = _model.ExpenseDate,
+                Active = Recurring?.Active ?? true,
+                CreatedBy = Recurring?.CreatedBy,
+                // Ankertag nur behalten, wenn das Datum nicht geändert wurde (sonst neu aus dem Datum)
+                AnchorDay = Recurring is not null && Recurring.NextDate.Date == _model.ExpenseDate.Date ? Recurring.AnchorDay : null
             };
             var recurringResult = await ExpenseService.SaveRecurring(recurring, Inputs);
             _busy = false;
             if (recurringResult.IsSuccess)
-                MudDialog.Close(DialogResult.Ok($"Wiederkehrende Ausgabe ({RepeatInterval.Label(_interval)}) angelegt."));
+            {
+                _saved = true;
+                // Vorlagen speichern keine Belege – vorher hochgeladene wieder entfernen
+                foreach (var path in _uploaded)
+                    _ = ExpenseService.DeleteReceipt(path);
+                MudDialog.Close(DialogResult.Ok(IsRecurringEdit
+                    ? "Wiederkehrende Ausgabe gespeichert."
+                    : $"Wiederkehrende Ausgabe ({RepeatInterval.Label(_interval)}) angelegt."));
+            }
             else
+            {
                 _error = recurringResult.ErrorMessage;
+            }
             return;
         }
 
-        var result = await ExpenseService.SaveExpense(_model, Inputs);
+        // Bisherigen Beleg nach dem Speichern löschen, wenn er entfernt oder ersetzt wurde
+        var previousReceipt = Expense?.ReceiptPath;
+        var obsoleteReceipt = !string.IsNullOrEmpty(previousReceipt) && previousReceipt != _model.ReceiptPath ? previousReceipt : null;
+
+        _committing = true;
+        var result = await ExpenseService.SaveExpense(_model, Inputs, obsoleteReceipt);
+        _committing = false;
         _busy = false;
 
         if (!result.IsSuccess)
@@ -440,6 +555,11 @@
             return;
         }
 
+        _saved = true;
+        // Zwischendurch ersetzte Uploads aufräumen
+        foreach (var path in _uploaded.Where(p => p != _model.ReceiptPath))
+            _ = ExpenseService.DeleteReceipt(path);
+
         MudDialog.Close(DialogResult.Ok(result.Data!.Queued
             ? "Offline gespeichert – wird synchronisiert, sobald du wieder online bist."
             : "Ausgabe gespeichert."));
@@ -447,12 +567,26 @@
 
     private async Task Delete()
     {
+        if (IsRecurringEdit)
+        {
+            _busy = true;
+            var recurringResult = await ExpenseService.DeleteRecurring(Recurring!.Id);
+            _busy = false;
+            if (recurringResult.IsSuccess)
+                MudDialog.Close(DialogResult.Ok("Wiederkehrende Ausgabe gelöscht. Bereits erzeugte Ausgaben bleiben erhalten."));
+            else
+                _error = recurringResult.ErrorMessage;
+            return;
+        }
+
         _busy = true;
         var result = await ExpenseService.DeleteExpense(Expense!);
         _busy = false;
 
         if (result.IsSuccess)
-            MudDialog.Close(DialogResult.Ok("Ausgabe gelöscht."));
+            MudDialog.Close(DialogResult.Ok(result.Data!.Queued
+                ? "Offline gelöscht – wird synchronisiert, sobald du wieder online bist."
+                : "Ausgabe gelöscht."));
         else
             _error = result.ErrorMessage;
     }

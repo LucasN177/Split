@@ -37,6 +37,10 @@ public class RecurringExpenseDto : BaseModel
     [Column("next_date")]
     public DateTime NextDate { get; set; } = DateTime.Today;
 
+    /// <summary>Tag im Monat, an dem die Ausgabe fällig ist (bleibt auch nach kurzen Monaten erhalten).</summary>
+    [Column("anchor_day", NullValueHandling.Include)]
+    public int? AnchorDay { get; set; }
+
     [Column("active")]
     public bool Active { get; set; } = true;
 

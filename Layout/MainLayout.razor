@@ -7,6 +7,8 @@
 @inject ISnackbar Snackbar
 @inject ConnectivityService Connectivity
 @inject OfflineSyncService OfflineSync
+@inject SessionService Session
+@inject IDialogService DialogService
 
 @if (!AuthService.IsAuthenticated)
 {
@@ -81,12 +83,10 @@ else
                         Keine Internetverbindung – du siehst den zuletzt geladenen Stand.
                     </MudAlert>
                 }
-                else if (OfflineSync.Pending.Count > 0)
+                @* In der Gruppenansicht zeigt die Seite selbst die Änderungen dieser Gruppe *@
+                @if (!IsGroupPage)
                 {
-                    <MudAlert Severity="Severity.Info" Dense="true" Icon="@Icons.Material.Filled.CloudSync" Class="mb-4">
-                        @OfflineSync.Pending.Count offline erfasste Änderung(en) noch nicht übertragen.
-                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" OnClick="SyncNow" Class="ml-2">Jetzt synchronisieren</MudButton>
-                    </MudAlert>
+                    <PendingOperations />
                 }
                 @Body
             </MudContainer>
@@ -140,16 +140,12 @@ else
         InvokeAsync(StateHasChanged);
     }
 
-    private async Task SyncNow()
-    {
-        var synced = await OfflineSync.Sync();
-        if (synced == 0 && OfflineSync.Pending.FirstOrDefault(p => p.LastError is not null) is { } failed)
-            Snackbar.Add($"Synchronisation fehlgeschlagen: {failed.LastError}", Severity.Error);
-    }
+    private bool IsGroupPage => Navigation.ToBaseRelativePath(Navigation.Uri).StartsWith("groups/", StringComparison.OrdinalIgnoreCase);
 
     private async Task Logout()
     {
-        await AuthService.Logout();
+        if (!await Session.Logout(DialogService))
+            return;
         Snackbar.Add("Du wurdest abgemeldet.", Severity.Info);
         Navigation.NavigateTo("login", replace: true);
     }

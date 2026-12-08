@@ -48,11 +48,32 @@ window.split = {
         }
     },
 
+    // Öffnet sofort (noch im Klick) ein leeres Fenster, damit es nicht als Popup blockiert wird.
+    // Die Adresse wird danach mit navigateWindow gesetzt.
+    openBlank: () => {
+        const win = window.open('', '_blank');
+        return win ? { win } : null;
+    },
+
+    navigateWindow: (handle, url) => {
+        if (handle?.win && !handle.win.closed) handle.win.location.href = url;
+        else window.open(url, '_blank');
+    },
+
+    closeWindow: (handle) => handle?.win?.close(),
+
     push: {
         isSupported: () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window,
 
+        // navigator.serviceWorker.ready wartet ewig, wenn die Registrierung fehlgeschlagen ist (z.B. privater Modus)
+        ready: (timeoutMs = 5000) => Promise.race([
+            navigator.serviceWorker.ready,
+            new Promise(resolve => setTimeout(() => resolve(null), timeoutMs))
+        ]),
+
         getSubscription: async () => {
-            const registration = await navigator.serviceWorker.ready;
+            const registration = await split.push.ready();
+            if (!registration) return null;
             const subscription = await registration.pushManager.getSubscription();
             return subscription ? split.push.toInfo(subscription) : null;
         },
@@ -61,7 +82,8 @@ window.split = {
             const permission = await Notification.requestPermission();
             if (permission !== 'granted') return null;
 
-            const registration = await navigator.serviceWorker.ready;
+            const registration = await split.push.ready();
+            if (!registration) throw new Error('Der Service Worker ist nicht verfügbar.');
             const subscription = await registration.pushManager.subscribe({
                 userVisibleOnly: true,
                 applicationServerKey: split.push.base64ToUint8Array(vapidPublicKey)
@@ -70,7 +92,8 @@ window.split = {
         },
 
         unsubscribe: async () => {
-            const registration = await navigator.serviceWorker.ready;
+            const registration = await split.push.ready();
+            if (!registration) return null;
             const subscription = await registration.pushManager.getSubscription();
             if (!subscription) return null;
             const endpoint = subscription.endpoint;

@@ -11,14 +11,14 @@ Features
 * 💰 Gemeinsame Ausgaben erfassen – gleichmäßig, nach Beträgen, Prozent oder Anteilen aufteilen
 * 🧾 Notizen und Belegfotos zu Ausgaben
 * 💱 Ausgaben in Fremdwährung mit automatischem EZB-Wechselkurs
-* 🔁 Wiederkehrende Ausgaben (wöchentlich, monatlich, jährlich)
+* 🔁 Wiederkehrende Ausgaben (wöchentlich, monatlich, jährlich) – bearbeitbar und pausierbar
 * 👥 Gruppen mit Einladungslink, Admin-Rolle, Gruppe verlassen, Namens-Mitglieder später mit Konto verknüpfen
 * 📊 Automatische Salden, minimale Ausgleichsvorschläge und Statistiken (Kategorien, Mitglieder, Verlauf)
 * 🔄 Ausgleichszahlungen erfassen und bearbeiten
 * 🔎 Ausgaben durchsuchen und nach Kategorie oder Mitglied filtern
 * ⚡ Live-Aktualisierung über Supabase Realtime
 * 🔔 Push-Benachrichtigungen bei neuen Ausgaben (optional, siehe docs/push-notifications.md)
-* 📴 Offline-Modus: zuletzt geladene Daten lesen, neue Ausgaben offline erfassen und später synchronisieren
+* 📴 Offline-Modus: zuletzt geladene Daten lesen, Ausgaben und Zahlungen offline anlegen, bearbeiten und löschen und später synchronisieren
 * 📱 Installierbare PWA mit Update-Hinweis
 * 🔐 Anmeldung, Registrierung, Passwort-Reset und -Änderung über Supabase Auth
 * 📤 CSV-Export je Gruppe
@@ -144,28 +144,27 @@ Projektstruktur
 
 Roadmap
 
-Umgesetzt (v0.3)
+Umgesetzt (v0.4)
 
 * ✅ Konten: Registrierung, Anmeldung mit dauerhafter Sitzung, E-Mail-Bestätigung, Passwort zurücksetzen und ändern
 * ✅ Gruppenverwaltung mit Admin-Rolle, Einladungslink, Gruppe verlassen und Mitglieder umbenennen
 * ✅ Namens-Mitglieder ohne Konto, später per Einladung mit einem Konto verknüpfbar
 * ✅ Aufteilung gleichmäßig, nach Beträgen, Prozent oder Anteilen (atomar gespeichert)
 * ✅ Notizen und Belegfotos zu Ausgaben
-* ✅ Mehrere Währungen (pro Gruppe und pro Ausgabe mit EZB-Umrechnung)
-* ✅ Wiederkehrende Ausgaben (wöchentlich, monatlich, jährlich, pausierbar)
+* ✅ Mehrere Währungen (pro Gruppe und pro Ausgabe mit EZB-Umrechnung), Gruppenwährung nachträglich mit Umrechnung ändern
+* ✅ Wiederkehrende Ausgaben (wöchentlich, monatlich, jährlich, bearbeitbar, pausierbar)
 * ✅ Salden, minimale Ausgleichsvorschläge, Zahlungen erfassen und bearbeiten
 * ✅ Suche und Filter in Ausgaben
 * ✅ Statistiken je Gruppe (Kategorien, Mitglieder, Monatsverlauf)
 * ✅ Export von Abrechnungen (CSV)
 * ✅ Live-Aktualisierung über Supabase Realtime
 * ✅ Push-Benachrichtigungen (Einrichtung siehe docs/push-notifications.md)
-* ✅ Offline: Lesen des letzten Stands, neue Ausgaben und Zahlungen offline erfassen und synchronisieren
+* ✅ Offline: Lesen des letzten Stands, Ausgaben und Zahlungen offline anlegen, bearbeiten und löschen, Änderungen je Benutzer vorgemerkt und ohne Duplikate synchronisiert
 * ✅ PWA mit Ladebildschirm, Update-Hinweis und App-Shortcuts
 * ✅ Unit-Tests der Rechenlogik, Tests im Deploy-Workflow
 
 Geplant
 
-* Bestehende Ausgaben und Zahlungen auch offline bearbeiten
 * Wiederkehrende Ausgaben serverseitig per Zeitplan anlegen (bisher beim Öffnen der Gruppe)
 * Gruppenübergreifende Statistiken auf dem Dashboard
 * Belegfotos vor dem Upload verkleinern

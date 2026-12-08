@@ -6,6 +6,7 @@
 @inject IAuthService AuthService
 @inject RealtimeService Realtime
 @inject OfflineSyncService OfflineSync
+@inject ConnectivityService Connectivity
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
 @inject NavigationManager Navigation
@@ -64,9 +65,10 @@ else
     @if (_details.IsFromCache)
     {
         <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-4" Icon="@Icons.Material.Filled.CloudOff">
-            Offline – Stand vom @_details.LoadedAt.ToString("dd.MM.yyyy HH:mm"). Neue Ausgaben werden gespeichert, sobald du wieder online bist.
+            Offline – Stand vom @_details.LoadedAt.ToString("dd.MM.yyyy HH:mm"). Änderungen werden übertragen, sobald du wieder online bist.
         </MudAlert>
     }
+    <PendingOperations GroupId="@GroupId" />
     <MudGrid Spacing="3" Class="mb-4">
         <MudItem xs="6" sm="4">
             <MudPaper Elevation="1" Class="pa-4">
@@ -309,6 +311,10 @@ else
                                 </MudText>
                             </div>
                             <MoneyText Amount="recurring.Amount" Currency="@currency" Colored="false" />
+                            <MudTooltip Text="Bearbeiten">
+                                <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" aria-label="Bearbeiten"
+                                               Disabled="_details.IsFromCache" OnClick="() => EditRecurring(recurring)" />
+                            </MudTooltip>
                             <MudTooltip Text="@(recurring.Active ? "Pausieren" : "Fortsetzen")">
                                 <MudIconButton Icon="@(recurring.Active ? Icons.Material.Filled.Pause : Icons.Material.Filled.PlayArrow)" Size="Size.Small"
                                                Disabled="_details.IsFromCache" OnClick="() => ToggleRecurring(recurring)" />
@@ -409,7 +415,22 @@ else
     private decimal? MyShare(ExpenseDto expense)
         => Me is null ? null : _details!.Shares.FirstOrDefault(s => s.ExpenseId == expense.Id && s.MemberId == Me.Id)?.Amount;
 
-    protected override void OnInitialized() => OfflineSync.Changed += OnSyncChanged;
+    protected override void OnInitialized()
+    {
+        OfflineSync.Changed += OnSyncChanged;
+        Connectivity.StatusChanged += OnConnectivityChanged;
+    }
+
+    /// <summary>Wieder online: frischen Stand laden und Live-Updates (wieder) einschalten.</summary>
+    private Task OnConnectivityChanged(bool online)
+    {
+        if (!online) return Task.CompletedTask;
+        return InvokeAsync(async () =>
+        {
+            await Load();
+            await SubscribeRealtime();
+        });
+    }
 
     protected override async Task OnParametersSetAsync()
     {
@@ -437,14 +458,29 @@ else
         });
     }
 
+    private int _subscription;
+    private bool _disposed;
+
     private async Task SubscribeRealtime()
     {
-        if (_realtime is not null)
-            await _realtime.DisposeAsync();
+        // Laufende Anmeldungen überholen sich nicht: nur die zuletzt gestartete bleibt bestehen
+        var current = ++_subscription;
+        var previous = _realtime;
+        _realtime = null;
+        if (previous is not null)
+            await previous.DisposeAsync();
 
-        _realtime = _details is { IsFromCache: false }
-            ? await Realtime.SubscribeToGroup(GroupId, () => InvokeAsync(Load))
-            : null;
+        if (_disposed || _details is not { IsFromCache: false })
+            return;
+
+        var subscription = await Realtime.SubscribeToGroup(GroupId, () => InvokeAsync(Load));
+        if (subscription is null)
+            return;
+
+        if (_disposed || current != _subscription)
+            await subscription.DisposeAsync();
+        else
+            _realtime = subscription;
     }
 
     private async Task Load()
@@ -561,6 +597,16 @@ else
         }
     }
 
+    private async Task EditRecurring(RecurringExpenseDto recurring)
+    {
+        if (_details is null) return;
+        await ShowAndReload(new DialogParameters<ExpenseDialog>
+        {
+            { x => x.Details, _details },
+            { x => x.Recurring, recurring }
+        });
+    }
+
     private async Task ToggleRecurring(RecurringExpenseDto recurring)
     {
         var result = await ExpenseService.SetRecurringActive(recurring, !recurring.Active);
@@ -675,7 +721,10 @@ else
 
     public async ValueTask DisposeAsync()
     {
+        _disposed = true;
+        _subscription++;
         OfflineSync.Changed -= OnSyncChanged;
+        Connectivity.StatusChanged -= OnConnectivityChanged;
         if (_realtime is not null)
             await _realtime.DisposeAsync();
     }

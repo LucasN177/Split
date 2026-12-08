@@ -1,0 +1,85 @@
+@implements IDisposable
+@inject OfflineSyncService OfflineSync
+@inject ConnectivityService Connectivity
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+
+@if (Items.Count > 0)
+{
+    <MudAlert Severity="@(Items.Any(i => i.LastError is not null) ? Severity.Warning : Severity.Info)" Dense="true"
+              Icon="@Icons.Material.Filled.CloudSync" Class="mb-4">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap" Spacing="1">
+            <span>@Items.Count offline erfasste Änderung(en) noch nicht übertragen.</span>
+            @if (Connectivity.IsOnline)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Disabled="_syncing" OnClick="SyncNow">Jetzt synchronisieren</MudButton>
+            }
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => _expanded = !_expanded">
+                @(_expanded ? "Ausblenden" : "Details")
+            </MudButton>
+        </MudStack>
+        @if (_expanded)
+        {
+            <div class="mt-2">
+                @foreach (var item in Items)
+                {
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="py-1">
+                        <div style="flex: 1; min-width: 0;">
+                            <MudText Typo="Typo.body2" Class="text-truncate">@item.TypeLabel: @item.Description</MudText>
+                            <MudText Typo="Typo.caption" Class="mud-text-secondary d-block">
+                                erfasst am @item.CreatedAt.ToString("dd.MM.yyyy HH:mm")
+                                @if (item.LastError is not null)
+                                {
+                                    <span class="mud-error-text"> · Fehler: @item.LastError</span>
+                                }
+                            </MudText>
+                        </div>
+                        <MudTooltip Text="Verwerfen">
+                            <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline" Size="Size.Small" aria-label="Änderung verwerfen"
+                                           OnClick="() => Discard(item)" />
+                        </MudTooltip>
+                    </MudStack>
+                }
+            </div>
+        }
+    </MudAlert>
+}
+
+@code {
+    /// <summary>Nur Änderungen dieser Gruppe anzeigen (null = alle).</summary>
+    [Parameter] public string? GroupId { get; set; }
+
+    private bool _expanded;
+    private bool _syncing;
+
+    private List<PendingOperation> Items => OfflineSync.Pending
+        .Where(p => GroupId is null || p.GroupId == GroupId)
+        .ToList();
+
+    protected override void OnInitialized() => OfflineSync.Changed += OnChanged;
+
+    private void OnChanged(int _) => InvokeAsync(StateHasChanged);
+
+    private async Task SyncNow()
+    {
+        _syncing = true;
+        var synced = await OfflineSync.Sync();
+        _syncing = false;
+        if (synced == 0 && Items.FirstOrDefault(p => p.LastError is not null) is { } failed)
+        {
+            _expanded = true;
+            Snackbar.Add($"Synchronisation fehlgeschlagen: {failed.LastError}", Severity.Error);
+        }
+    }
+
+    private async Task Discard(PendingOperation item)
+    {
+        var confirmed = await DialogService.ShowMessageBoxAsync("Änderung verwerfen",
+            $"„{item.TypeLabel}: {item.Description}“ wird nicht übertragen und geht verloren.",
+            yesText: "Verwerfen", cancelText: "Abbrechen");
+        if (confirmed == true)
+            OfflineSync.Discard(item.Id);
+    }
+
+    public void Dispose() => OfflineSync.Changed -= OnChanged;
+}

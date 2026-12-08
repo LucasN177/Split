@@ -12,7 +12,14 @@ public interface IGroupRepository
 
     public Task<IResponse<GroupDto>> CreateGroup(GroupDto group);
 
+    /// <summary>Ändert Name und Beschreibung (nicht die Währung).</summary>
     public Task<IResponse> UpdateGroup(GroupDto group);
+
+    /// <summary>Ändert die Gruppenwährung und rechnet alle Beträge um (1 alt = <paramref name="rate"/> neu).</summary>
+    public Task<IResponse> ChangeCurrency(string groupId, string currency, decimal rate);
+
+    /// <summary>Übernimmt den Profilnamen des angemeldeten Benutzers in alle seine Gruppen.</summary>
+    public Task<IResponse> SyncDisplayName();
 
     public Task<IResponse> DeleteGroup(string groupId);
 

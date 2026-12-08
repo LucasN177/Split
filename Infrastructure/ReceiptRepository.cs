@@ -50,4 +50,31 @@ public class ReceiptRepository(Supabase.Client client) : IReceiptRepository
             return Response.Failure(ex.Message, ex);
         }
     }
+
+    public async Task<IResponse> DeleteGroupFolder(string groupId)
+    {
+        try
+        {
+            var bucket = client.Storage.From(Bucket);
+            // Nach jedem Löschen wieder von vorne lesen, bis der Ordner leer ist (begrenzt, falls nichts gelöscht wird)
+            for (var round = 0; round < 100; round++)
+            {
+                var files = await bucket.List(groupId, new Supabase.Storage.SearchOptions { Limit = 100, Offset = 0 });
+                var paths = files?.Where(f => !string.IsNullOrEmpty(f.Name) && f.Id is not null)
+                    .Select(f => $"{groupId}/{f.Name}")
+                    .ToList() ?? [];
+                if (paths.Count == 0)
+                    return Response.Success();
+
+                var removed = await bucket.Remove(paths);
+                if ((removed?.Count ?? 0) < paths.Count)
+                    return Response.Failure("Nicht alle Belege konnten gelöscht werden (keine Berechtigung?).", null);
+            }
+            return Response.Failure("Zu viele Belege – bitte erneut versuchen.", null);
+        }
+        catch (Exception ex)
+        {
+            return Response.Failure(ex.Message, ex);
+        }
+    }
 }

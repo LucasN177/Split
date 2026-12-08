@@ -191,4 +191,25 @@ public class BalanceCalculatorTests
     [InlineData(RepeatInterval.Yearly, "2028-02-29", "2029-02-28")]
     public void RepeatInterval_Next_CalculatesFollowingDate(string interval, string start, string expected)
         => Assert.Equal(DateTime.Parse(expected), RepeatInterval.Next(DateTime.Parse(start), interval));
+
+    [Fact]
+    public void RepeatInterval_Next_KeepsAnchorDayAfterShortMonth()
+    {
+        var february = RepeatInterval.Next(new DateTime(2026, 1, 31), RepeatInterval.Monthly, 31);
+        Assert.Equal(new DateTime(2026, 2, 28), february);
+        Assert.Equal(new DateTime(2026, 3, 31), RepeatInterval.Next(february, RepeatInterval.Monthly, 31));
+    }
+
+    [Fact]
+    public void RepeatInterval_Next_KeepsLeapDayAnchor()
+    {
+        var next = RepeatInterval.Next(new DateTime(2028, 2, 29), RepeatInterval.Yearly, 29);
+        Assert.Equal(new DateTime(2029, 2, 28), next);
+        Assert.Equal(new DateTime(2032, 2, 29), RepeatInterval.Next(new DateTime(2031, 2, 28), RepeatInterval.Yearly, 29));
+    }
+
+    [Fact]
+    public void RepeatInterval_NextOnOrAfter_SkipsPastDates()
+        => Assert.Equal(new DateTime(2026, 5, 31),
+            RepeatInterval.NextOnOrAfter(new DateTime(2026, 1, 31), RepeatInterval.Monthly, 31, new DateTime(2026, 5, 15)));
 }

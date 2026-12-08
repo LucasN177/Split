@@ -117,11 +117,13 @@
     private async Task Delete()
     {
         _busy = true;
-        var result = await ExpenseService.DeleteSettlement(_model.Id);
+        var result = await ExpenseService.DeleteSettlement(Settlement!);
         _busy = false;
 
         if (result.IsSuccess)
-            MudDialog.Close(DialogResult.Ok("Zahlung gelöscht."));
+            MudDialog.Close(DialogResult.Ok(result.Data!.Queued
+                ? "Offline gelöscht – wird synchronisiert, sobald du wieder online bist."
+                : "Zahlung gelöscht."));
         else
             _error = result.ErrorMessage;
     }

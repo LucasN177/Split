@@ -6,7 +6,15 @@ public static class Money
 {
     public static readonly CultureInfo Culture = new("de-DE");
 
-    public static readonly IReadOnlyList<string> Currencies = ["EUR", "USD", "CHF", "GBP"];
+    public static readonly IReadOnlyList<string> Currencies =
+    [
+        "EUR", "USD", "CHF", "GBP", "AUD", "BGN", "BRL", "CAD", "CNY", "CZK", "DKK", "HUF", "ISK", "JPY", "MXN",
+        "NOK", "NZD", "PLN", "RON", "SEK", "THB", "TRY", "ZAR"
+    ];
+
+    /// <summary>Währungsliste inklusive bereits verwendeter Währungen, die (noch) nicht in der Liste stehen.</summary>
+    public static IEnumerable<string> CurrenciesWith(params string?[] used)
+        => Currencies.Concat(used.OfType<string>().Where(c => c.Length > 0)).Distinct();
 
     public static readonly IReadOnlyList<string> Categories =
         ["Essen & Trinken", "Einkauf", "Unterkunft", "Transport", "Freizeit", "Haushalt", "Sonstiges"];
@@ -16,7 +24,12 @@ public static class Money
         "EUR" => "€",
         "USD" => "$",
         "GBP" => "£",
-        "CHF" => "CHF",
+        "JPY" or "CNY" => "¥",
+        "TRY" => "₺",
+        "THB" => "฿",
+        "PLN" => "zł",
+        "CZK" => "Kč",
+        "SEK" or "NOK" or "DKK" or "ISK" => "kr",
         _ => currency
     };
 

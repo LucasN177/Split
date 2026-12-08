@@ -164,32 +164,26 @@ public class AuthRepository(Supabase.Client client): IAuthRepository
         }
     }
 
-    public async Task<IResponse> InsertUserMetadata(UserDto user)
-    {
-        try
-        {
-            user.UserId = client.Auth.CurrentUser?.Id ?? throw new InvalidOperationException("Nicht angemeldet");
-            await client.From<UserDto>().Upsert(user);
-            return Response.Success();
-        }
-        catch (Exception ex)
-        {
-            return Response.Failure(ex.Message, ex);
-        }
-    }
-
     public async Task<IResponse> UpdateUserMetadata(UserDto user)
     {
         try
         {
             var userId = client.Auth.CurrentUser?.Id ?? throw new InvalidOperationException("Nicht angemeldet");
-            await client.From<UserDto>()
+            var result = await client.From<UserDto>()
                 .Where(x => x.UserId == userId)
                 .Set(x => x.Username, user.Username)
                 .Set(x => x.Vorname, user.Vorname)
                 .Set(x => x.Nachname, user.Nachname)
-                .Update();
-            return Response.Success();
+                .Update(QueryHelpers.ReturnRepresentation);
+
+            // Ohne Treffer (fehlende Zeile oder RLS) meldet die API trotzdem Erfolg
+            return result.Models.Count > 0
+                ? Response.Success()
+                : Response.Failure("Profil konnte nicht gespeichert werden (kein Profil-Eintrag oder keine Berechtigung).", null);
+        }
+        catch (Exception ex) when (ex.Message.Contains("duplicate", StringComparison.OrdinalIgnoreCase))
+        {
+            return Response.Failure("Dieser Benutzername ist bereits vergeben.", ex);
         }
         catch (Exception ex)
         {

@@ -5,6 +5,7 @@ using Split.Core.Interfaces.Response;
 using Split.Core.Interfaces.Services;
 using Split.Core.Models;
 using Split.Core.Models.Database;
+using Split.Core.Models.Enums;
 
 namespace Split.Services;
 
@@ -17,7 +18,8 @@ public class ExpenseService(
     private const string ExchangeRateApi = "https://api.frankfurter.app/latest";
     private static readonly HttpClient httpClient = new();
 
-    public async Task<IResponse<SaveResult>> SaveExpense(ExpenseDto expense, IReadOnlyList<KeyValuePair<string, decimal>> inputs)
+    public async Task<IResponse<SaveResult>> SaveExpense(ExpenseDto expense, IReadOnlyList<KeyValuePair<string, decimal>> inputs,
+        string? obsoleteReceiptPath = null)
     {
         if (string.IsNullOrWhiteSpace(expense.Title))
             return Response<SaveResult>.Failure("Bitte einen Titel angeben.");
@@ -35,33 +37,52 @@ public class ExpenseService(
 
         if (!connectivity.IsOnline)
         {
-            if (!string.IsNullOrEmpty(expense.Id))
-                return Response<SaveResult>.Failure("Bearbeiten ist offline nicht möglich.");
-
             offlineSync.Enqueue(new PendingOperation
             {
                 Type = PendingOperation.ExpenseType,
                 GroupId = expense.GroupId,
                 Description = $"{expense.Title} ({expense.Amount:N2})",
                 Expense = expense,
-                Shares = shares
+                Shares = shares,
+                ObsoleteReceiptPath = obsoleteReceiptPath
             });
             return Response<SaveResult>.Success(new SaveResult(null, true));
         }
 
         var result = await expenseRepository.SaveExpense(expense, shares);
-        return result.IsSuccess
-            ? Response<SaveResult>.Success(new SaveResult(result.Data, false))
-            : Response<SaveResult>.Failure(result.ErrorMessage ?? "Ausgabe konnte nicht gespeichert werden");
+        if (!result.IsSuccess)
+            return Response<SaveResult>.Failure(result.ErrorMessage ?? "Ausgabe konnte nicht gespeichert werden");
+
+        if (!string.IsNullOrEmpty(obsoleteReceiptPath))
+            await receiptRepository.Delete(obsoleteReceiptPath);
+        return Response<SaveResult>.Success(new SaveResult(result.Data, false));
     }
 
-    public async Task<IResponse> DeleteExpense(ExpenseDto expense)
+    public async Task<IResponse<SaveResult>> DeleteExpense(ExpenseDto expense)
     {
+        if (!connectivity.IsOnline)
+        {
+            offlineSync.Enqueue(new PendingOperation
+            {
+                Type = PendingOperation.ExpenseDeleteType,
+                GroupId = expense.GroupId,
+                Description = $"{expense.Title} ({expense.Amount:N2})",
+                Expense = expense
+            });
+            return Response<SaveResult>.Success(new SaveResult(expense.Id, true));
+        }
+
         var result = await expenseRepository.DeleteExpense(expense.Id);
-        if (result.IsSuccess && !string.IsNullOrEmpty(expense.ReceiptPath))
+        if (!result.IsSuccess)
+            return Response<SaveResult>.Failure(result.ErrorMessage ?? "Löschen fehlgeschlagen");
+
+        if (!string.IsNullOrEmpty(expense.ReceiptPath))
             await receiptRepository.Delete(expense.ReceiptPath);
-        return result;
+        return Response<SaveResult>.Success(new SaveResult(expense.Id, false));
     }
+
+    public async Task<IResponse> DeleteReceipt(string path)
+        => await receiptRepository.Delete(path);
 
     public async Task<IResponse<SaveResult>> SaveSettlement(SettlementDto settlement)
     {
@@ -71,14 +92,6 @@ public class ExpenseService(
             return Response<SaveResult>.Failure("Absender und Empfänger müssen unterschiedlich sein.");
 
         settlement.Note = settlement.Note.Trim();
-
-        if (!string.IsNullOrEmpty(settlement.Id))
-        {
-            var update = await expenseRepository.UpdateSettlement(settlement);
-            return update.IsSuccess
-                ? Response<SaveResult>.Success(new SaveResult(settlement.Id, false))
-                : Response<SaveResult>.Failure(update.ErrorMessage ?? "Zahlung konnte nicht gespeichert werden");
-        }
 
         if (!connectivity.IsOnline)
         {
@@ -92,14 +105,39 @@ public class ExpenseService(
             return Response<SaveResult>.Success(new SaveResult(null, true));
         }
 
+        if (!string.IsNullOrEmpty(settlement.Id))
+        {
+            var update = await expenseRepository.UpdateSettlement(settlement);
+            return update.IsSuccess
+                ? Response<SaveResult>.Success(new SaveResult(settlement.Id, false))
+                : Response<SaveResult>.Failure(update.ErrorMessage ?? "Zahlung konnte nicht gespeichert werden");
+        }
+
         var result = await expenseRepository.AddSettlement(settlement);
         return result.IsSuccess
             ? Response<SaveResult>.Success(new SaveResult(result.Data?.Id, false))
             : Response<SaveResult>.Failure(result.ErrorMessage ?? "Zahlung konnte nicht gespeichert werden");
     }
 
-    public async Task<IResponse> DeleteSettlement(string settlementId)
-        => await expenseRepository.DeleteSettlement(settlementId);
+    public async Task<IResponse<SaveResult>> DeleteSettlement(SettlementDto settlement)
+    {
+        if (!connectivity.IsOnline)
+        {
+            offlineSync.Enqueue(new PendingOperation
+            {
+                Type = PendingOperation.SettlementDeleteType,
+                GroupId = settlement.GroupId,
+                Description = $"Zahlung ({settlement.Amount:N2})",
+                Settlement = settlement
+            });
+            return Response<SaveResult>.Success(new SaveResult(settlement.Id, true));
+        }
+
+        var result = await expenseRepository.DeleteSettlement(settlement.Id);
+        return result.IsSuccess
+            ? Response<SaveResult>.Success(new SaveResult(settlement.Id, false))
+            : Response<SaveResult>.Failure(result.ErrorMessage ?? "Löschen fehlgeschlagen");
+    }
 
     public async Task<IResponse> SaveRecurring(RecurringExpenseDto recurring, IReadOnlyList<KeyValuePair<string, decimal>> inputs)
     {
@@ -114,15 +152,20 @@ public class ExpenseService(
 
         recurring.Title = recurring.Title.Trim();
         recurring.Shares = shares.Select(s => new RecurringShare { MemberId = s.MemberId, Amount = s.Amount, Weight = s.Weight }).ToList();
+        // Fälligkeitstag merken, damit z.B. "jeden 31." nach Februar wieder am 31. liegt
+        recurring.AnchorDay ??= recurring.NextDate.Day;
         return await expenseRepository.SaveRecurring(recurring);
     }
 
     public async Task<IResponse> SetRecurringActive(RecurringExpenseDto recurring, bool active)
     {
+        if (active && recurring.Shares.Sum(s => s.Amount) != recurring.Amount)
+            return Response.Failure("Die Aufteilung passt nicht mehr zum Betrag – bitte die wiederkehrende Ausgabe zuerst bearbeiten.", null);
+
         recurring.Active = active;
-        // Beim Reaktivieren keine Ausgaben für die pausierte Zeit nachholen
+        // Beim Reaktivieren keine Ausgaben für die pausierte Zeit nachholen, aber den Rhythmus beibehalten
         if (active && recurring.NextDate < DateTime.Today)
-            recurring.NextDate = DateTime.Today;
+            recurring.NextDate = RepeatInterval.NextOnOrAfter(recurring.NextDate, recurring.RepeatInterval, recurring.AnchorDay, DateTime.Today);
         return await expenseRepository.SaveRecurring(recurring);
     }
 

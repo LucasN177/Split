@@ -109,11 +109,6 @@ public class AuthService(IAuthRepository authRepository) : IAuthService
         return Response<string?>.Success(fragment["type"] ?? "signup");
     }
 
-    public async Task<IResponse> InsertUserMetadata(UserDto user)
-    {
-        return await authRepository.InsertUserMetadata(user);
-    }
-
     public async Task<IResponse> UpdateUserMetadata(UserDto user)
     {
         var result = await authRepository.UpdateUserMetadata(user);

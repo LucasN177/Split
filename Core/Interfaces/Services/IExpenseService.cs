@@ -11,15 +11,22 @@ public interface IExpenseService
     /// <summary>
     /// Speichert eine Ausgabe. <paramref name="inputs"/> enthält je teilnehmendem Mitglied den eingegebenen Wert
     /// passend zu <see cref="ExpenseDto.SplitMode"/> (Betrag, Prozent, Anteile; bei "equal" ignoriert).
-    /// Ohne Verbindung wird eine neue Ausgabe für die spätere Synchronisation vorgemerkt.
+    /// Ohne Verbindung wird die Ausgabe (neu oder bearbeitet) für die spätere Synchronisation vorgemerkt.
     /// </summary>
-    public Task<IResponse<SaveResult>> SaveExpense(ExpenseDto expense, IReadOnlyList<KeyValuePair<string, decimal>> inputs);
+    /// <param name="obsoleteReceiptPath">Bisheriger Beleg, der nach erfolgreichem Speichern gelöscht wird (entfernt oder ersetzt).</param>
+    public Task<IResponse<SaveResult>> SaveExpense(ExpenseDto expense, IReadOnlyList<KeyValuePair<string, decimal>> inputs,
+        string? obsoleteReceiptPath = null);
 
-    public Task<IResponse> DeleteExpense(ExpenseDto expense);
+    /// <summary>Löscht eine Ausgabe samt Beleg. Ohne Verbindung wird das Löschen vorgemerkt.</summary>
+    public Task<IResponse<SaveResult>> DeleteExpense(ExpenseDto expense);
+
+    /// <summary>Löscht einen Beleg aus dem Speicher (z.B. wenn er im Dialog entfernt oder ersetzt wurde).</summary>
+    public Task<IResponse> DeleteReceipt(string path);
 
     public Task<IResponse<SaveResult>> SaveSettlement(SettlementDto settlement);
 
-    public Task<IResponse> DeleteSettlement(string settlementId);
+    /// <summary>Löscht eine Zahlung. Ohne Verbindung wird das Löschen vorgemerkt.</summary>
+    public Task<IResponse<SaveResult>> DeleteSettlement(SettlementDto settlement);
 
     public Task<IResponse> SaveRecurring(RecurringExpenseDto recurring, IReadOnlyList<KeyValuePair<string, decimal>> inputs);
 

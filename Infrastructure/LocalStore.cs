@@ -56,13 +56,15 @@ public class LocalStore(IJSRuntime jsRuntime)
         }
     }
 
-    /// <summary>Entfernt alle Cache-Einträge (z.B. beim Abmelden). Die Session bleibt unberührt.</summary>
+    /// <summary>
+    /// Entfernt alle Cache-Einträge (z.B. beim Abmelden). Die Session und die Warteschlange
+    /// offline erfasster Änderungen (je Benutzer) bleiben erhalten.
+    /// </summary>
     public void ClearCache()
     {
         try
         {
             Js.InvokeVoid("split.clearStorage", Prefix + "cache.");
-            Remove("outbox");
         }
         catch (Exception)
         {

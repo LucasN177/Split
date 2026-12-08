@@ -1,9 +1,13 @@
 ﻿@page "/not-found"
-@layout MainLayout
+@* AuthLayout, damit die Seite auch ohne Anmeldung angezeigt wird (MainLayout leitet sonst zum Login um) *@
+@layout AuthLayout
+@inject IAuthService AuthService
 
 <PageTitle>Nicht gefunden – Split</PageTitle>
 
 <EmptyState Icon="@Icons.Material.Outlined.SearchOff" Title="Seite nicht gefunden"
             Description="Die gesuchte Seite existiert leider nicht.">
-    <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="" Class="mt-2">Zum Dashboard</MudButton>
+    <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="@(AuthService.IsAuthenticated ? "" : "login")" Class="mt-2">
+        @(AuthService.IsAuthenticated ? "Zum Dashboard" : "Zur Anmeldung")
+    </MudButton>
 </EmptyState>

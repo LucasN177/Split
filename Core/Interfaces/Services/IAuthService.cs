@@ -37,8 +37,6 @@ public interface IAuthService
     /// </summary>
     public Task<IResponse<string?>> HandleAuthRedirect(Uri uri);
 
-    public Task<IResponse> InsertUserMetadata(UserDto user);
-
     public Task<IResponse> UpdateUserMetadata(UserDto user);
 
     public Task<IResponse<UserDto>> GetUserMetadata(string id);

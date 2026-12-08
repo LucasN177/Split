@@ -16,6 +16,7 @@ public class GroupService : IGroupService
 
     private readonly IGroupRepository groupRepository;
     private readonly IExpenseRepository expenseRepository;
+    private readonly IReceiptRepository receiptRepository;
     private readonly IAuthService authService;
     private readonly ConnectivityService connectivity;
     private readonly LocalStore store;
@@ -24,17 +25,20 @@ public class GroupService : IGroupService
     public GroupService(
         IGroupRepository groupRepository,
         IExpenseRepository expenseRepository,
+        IReceiptRepository receiptRepository,
         IAuthService authService,
         ConnectivityService connectivity,
         LocalStore store)
     {
         this.groupRepository = groupRepository;
         this.expenseRepository = expenseRepository;
+        this.receiptRepository = receiptRepository;
         this.authService = authService;
         this.connectivity = connectivity;
         this.store = store;
 
-        // Gruppen und Cache des vorherigen Benutzers nach dem Abmelden verwerfen
+        // Gruppen und Cache des vorherigen Benutzers nach dem Abmelden verwerfen.
+        // Offline erfasste Änderungen bleiben (je Benutzer) erhalten, siehe OfflineSyncService.
         authService.AuthStateChanged += () =>
         {
             if (authService.IsAuthenticated) return;
@@ -91,8 +95,33 @@ public class GroupService : IGroupService
         return result;
     }
 
+    public async Task<IResponse> ChangeCurrency(string groupId, string currency, decimal rate)
+    {
+        if (rate <= 0)
+            return Response.Failure("Bitte einen gültigen Umrechnungskurs angeben.", null);
+        if (!connectivity.IsOnline)
+            return Response.Failure("Die Währung kann nur online geändert werden.", null);
+
+        var result = await groupRepository.ChangeCurrency(groupId, currency, rate);
+        if (result.IsSuccess)
+            await LoadGroups();
+        return result;
+    }
+
     public async Task<IResponse> DeleteGroup(string groupId)
     {
+        // Admin-Rolle frisch vom Server prüfen, bevor Belege unwiderruflich gelöscht werden
+        var group = await groupRepository.GetGroup(groupId);
+        if (!group.IsSuccess || group.Data is null)
+            return Response.Failure(group.ErrorMessage ?? "Gruppe nicht gefunden", null);
+        if (group.Data.CreatedBy is null || group.Data.CreatedBy != authService.CurrentUser?.Id)
+            return Response.Failure("Nur der Admin kann die Gruppe löschen.", null);
+
+        // Belege zuerst löschen – danach fehlt die Berechtigung (Mitgliedschaft) dafür
+        var receipts = await receiptRepository.DeleteGroupFolder(groupId);
+        if (!receipts.IsSuccess)
+            return Response.Failure($"Belege konnten nicht gelöscht werden: {receipts.ErrorMessage}", null);
+
         var result = await groupRepository.DeleteGroup(groupId);
         if (result.IsSuccess)
         {
@@ -125,7 +154,7 @@ public class GroupService : IGroupService
         var recurringTask = expenseRepository.GetRecurring(groupId);
         await Task.WhenAll(membersTask, expensesTask, settlementsTask, recurringTask);
 
-        var error = new IResponse[] { membersTask.Result, expensesTask.Result, settlementsTask.Result }
+        var error = new IResponse[] { membersTask.Result, expensesTask.Result, settlementsTask.Result, recurringTask.Result }
             .FirstOrDefault(r => !r.IsSuccess);
         if (error is not null)
             return Response<GroupDetails>.Failure(error.ErrorMessage ?? "Daten konnten nicht geladen werden");
@@ -209,6 +238,14 @@ public class GroupService : IGroupService
         if (isInvolved)
             return Response.Failure("Mitglieder mit Ausgaben oder Zahlungen können nicht entfernt werden.", null);
 
+        // Sonst würden die Vorlagen beim nächsten Fälligkeitstermin scheitern
+        var recurring = details.Recurring
+            .Where(r => r.PaidBy == memberId || r.Shares.Any(s => s.MemberId == memberId && s.Amount > 0))
+            .Select(r => $"„{r.Title}“")
+            .ToList();
+        if (recurring.Count > 0)
+            return Response.Failure($"Das Mitglied ist an wiederkehrenden Ausgaben beteiligt ({string.Join(", ", recurring)}). Bitte diese zuerst anpassen oder löschen.", null);
+
         return await groupRepository.RemoveMember(memberId);
     }
 
@@ -236,6 +273,14 @@ public class GroupService : IGroupService
 
     public async Task<IResponse<string>> RegenerateInvite(string groupId)
         => await groupRepository.RegenerateInvite(groupId);
+
+    public async Task<IResponse> SyncDisplayName()
+    {
+        var result = await groupRepository.SyncDisplayName();
+        if (result.IsSuccess)
+            store.ClearCache();
+        return result;
+    }
 
     public async Task<IResponse> DeleteMyData()
     {
@@ -265,10 +310,19 @@ public class GroupService : IGroupService
         var settlementsTask = expenseRepository.GetSettlements(groupIds);
         await Task.WhenAll(membersTask, expensesTask, settlementsTask);
 
+        // Fehler melden statt mit leeren Listen falsche Salden (0) anzuzeigen
+        var error = new IResponse[] { membersTask.Result, expensesTask.Result, settlementsTask.Result }
+            .FirstOrDefault(r => !r.IsSuccess);
+        if (error is not null)
+            return Response<DashboardOverview>.Failure(error.ErrorMessage ?? "Daten konnten nicht geladen werden");
+
         var members = membersTask.Result.Data ?? [];
         var expenses = expensesTask.Result.Data ?? [];
         var settlements = settlementsTask.Result.Data ?? [];
-        var shares = (await expenseRepository.GetShares(expenses.Select(e => e.Id).ToList())).Data ?? [];
+        var sharesResult = await expenseRepository.GetShares(expenses.Select(e => e.Id).ToList());
+        if (!sharesResult.IsSuccess)
+            return Response<DashboardOverview>.Failure(sharesResult.ErrorMessage ?? "Daten konnten nicht geladen werden");
+        var shares = sharesResult.Data ?? [];
 
         var userId = authService.CurrentUser?.Id;
         var expenseGroup = expenses.ToDictionary(e => e.Id, e => e.GroupId);

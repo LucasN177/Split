@@ -25,8 +25,6 @@ public interface IAuthRepository
 
     public Task<IResponse<User>> GetCurrentUser();
 
-    public Task<IResponse> InsertUserMetadata(UserDto user);
-
     public Task<IResponse> UpdateUserMetadata(UserDto user);
 
     public Task<IResponse<UserDto>> GetUserMetadata(string id);

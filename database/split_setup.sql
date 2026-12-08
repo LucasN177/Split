@@ -91,6 +91,10 @@ create table if not exists public.split_recurring_expenses (
 
 create index if not exists split_recurring_group_idx on public.split_recurring_expenses (group_id);
 
+-- Tag im Monat, an dem eine monatliche/jährliche Ausgabe fällig ist (verhindert das Wandern 31. → 28.)
+alter table public.split_recurring_expenses add column if not exists anchor_day smallint;
+update public.split_recurring_expenses set anchor_day = extract(day from next_date)::smallint where anchor_day is null;
+
 create table if not exists public.split_expenses (
     id           uuid primary key default gen_random_uuid(),
     group_id     bigint not null references public.split_groups (id) on delete cascade,
@@ -110,8 +114,11 @@ alter table public.split_expenses add column if not exists original_amount   num
 alter table public.split_expenses add column if not exists original_currency text;
 alter table public.split_expenses add column if not exists exchange_rate     numeric(14, 6) not null default 1;
 alter table public.split_expenses add column if not exists recurring_id      uuid references public.split_recurring_expenses (id) on delete set null;
+-- Vom Gerät vergebene ID offline erfasster Einträge: verhindert Duplikate bei wiederholter Synchronisation
+alter table public.split_expenses add column if not exists client_ref        uuid;
 
 create index if not exists split_expenses_group_idx on public.split_expenses (group_id);
+create unique index if not exists split_expenses_client_ref_idx on public.split_expenses (client_ref);
 
 create table if not exists public.split_expense_shares (
     id         uuid primary key default gen_random_uuid(),
@@ -136,7 +143,10 @@ create table if not exists public.split_settlements (
     created_at  timestamptz not null default now()
 );
 
+alter table public.split_settlements add column if not exists client_ref uuid;
+
 create index if not exists split_settlements_group_idx on public.split_settlements (group_id);
+create unique index if not exists split_settlements_client_ref_idx on public.split_settlements (client_ref);
 
 -- Web-Push-Abonnements je Gerät
 create table if not exists public.split_push_subscriptions (
@@ -211,6 +221,58 @@ exception when others then
 end;
 $$;
 
+-- Nächster Termin einer wiederkehrenden Ausgabe. Monatlich/jährlich wird der Ankertag
+-- beibehalten (31.01. → 28.02. → 31.03.), statt dauerhaft auf den kürzeren Tag zu rutschen.
+create or replace function public.split_next_occurrence(d date, p_interval text, p_anchor smallint)
+returns date
+language plpgsql
+immutable
+as $$
+declare
+    v_day   integer := coalesce(p_anchor, extract(day from d)::integer);
+    v_month date;
+    v_last  integer;
+begin
+    if p_interval = 'weekly' then
+        return d + 7;
+    end if;
+
+    v_month := (date_trunc('month', d)
+                + case when p_interval = 'yearly' then interval '1 year' else interval '1 month' end)::date;
+    v_last  := extract(day from (v_month + interval '1 month' - interval '1 day'))::integer;
+    return v_month + (least(v_day, v_last) - 1);
+end;
+$$;
+
+-- Schützt Spalten, die nur über die (security definer) RPC-Funktionen geändert werden dürfen.
+-- Direkte API-Aufrufe laufen als Rolle "authenticated", die Funktionen als deren Eigentümer.
+create or replace function public.split_protect_columns()
+returns trigger
+language plpgsql
+as $$
+begin
+    if current_user not in ('authenticated', 'anon') then
+        return new;
+    end if;
+
+    if tg_table_name = 'split_groups' then
+        -- Admin-Rolle, Einladungscode und Währung nur über split_leave_group,
+        -- split_regenerate_invite bzw. split_change_group_currency
+        new.created_by  := old.created_by;
+        new.invite_code := old.invite_code;
+        new.currency    := old.currency;
+    elsif tg_table_name = 'split_group_members' then
+        -- Konto-Verknüpfung nur über Einladung (split_join_group) bzw. split_leave_group
+        new.user_id  := old.user_id;
+        new.group_id := old.group_id;
+    else
+        new.created_by := old.created_by;
+        new.group_id   := old.group_id;
+    end if;
+    return new;
+end;
+$$;
+
 -- ---------------------------------------------------------------------
 -- 3. Trigger
 -- ---------------------------------------------------------------------
@@ -235,6 +297,20 @@ drop trigger if exists split_on_group_created on public.split_groups;
 create trigger split_on_group_created
     after insert on public.split_groups
     for each row execute function public.split_handle_new_group();
+
+-- Geschützte Spalten bei Updates über die API
+do $$
+declare
+    t text;
+begin
+    foreach t in array array['split_groups', 'split_group_members', 'split_expenses', 'split_settlements', 'split_recurring_expenses']
+    loop
+        execute format('drop trigger if exists split_protect_columns on public.%I', t);
+        execute format('create trigger split_protect_columns before update on public.%I
+                        for each row execute function public.split_protect_columns()', t);
+    end loop;
+end;
+$$;
 
 -- ---------------------------------------------------------------------
 -- 4. RPC-Funktionen (werden von der App aufgerufen)
@@ -263,18 +339,28 @@ language plpgsql
 security invoker set search_path = public
 as $$
 declare
-    v_id     uuid := nullif(p_expense ->> 'id', '')::uuid;
-    v_amount numeric(12, 2) := (p_expense ->> 'amount')::numeric;
-    v_sum    numeric(12, 2);
+    v_id         uuid := nullif(p_expense ->> 'id', '')::uuid;
+    v_client_ref uuid := nullif(p_expense ->> 'client_ref', '')::uuid;
+    v_amount     numeric(12, 2) := (p_expense ->> 'amount')::numeric;
+    v_sum        numeric(12, 2);
 begin
     select coalesce(sum((s ->> 'amount')::numeric), 0) into v_sum from jsonb_array_elements(p_shares) s;
     if v_sum <> v_amount then
         raise exception 'Die Summe der Anteile (%) entspricht nicht dem Betrag (%)', v_sum, v_amount;
     end if;
 
+    -- Offline erfasste Ausgabe wurde bereits übertragen (Antwort ging verloren) → nicht doppelt anlegen
+    if v_id is null and v_client_ref is not null then
+        select id into v_id from public.split_expenses where client_ref = v_client_ref;
+        if v_id is not null then
+            return v_id;
+        end if;
+    end if;
+
     if v_id is null then
         insert into public.split_expenses (group_id, title, amount, paid_by, category, expense_date, note,
-                                           receipt_path, split_mode, original_amount, original_currency, exchange_rate)
+                                           receipt_path, split_mode, original_amount, original_currency, exchange_rate,
+                                           client_ref)
         values ((p_expense ->> 'group_id')::bigint,
                 p_expense ->> 'title',
                 v_amount,
@@ -286,7 +372,8 @@ begin
                 coalesce(p_expense ->> 'split_mode', 'equal'),
                 (p_expense ->> 'original_amount')::numeric,
                 nullif(p_expense ->> 'original_currency', ''),
-                coalesce((p_expense ->> 'exchange_rate')::numeric, 1))
+                coalesce((p_expense ->> 'exchange_rate')::numeric, 1),
+                v_client_ref)
         returning id into v_id;
     else
         update public.split_expenses set
@@ -321,46 +408,196 @@ $$;
 
 -- Fällige wiederkehrende Ausgaben einer Gruppe als normale Ausgaben anlegen.
 -- Gibt die Anzahl erzeugter Ausgaben zurück.
+-- * security definer, damit die Ausgaben dem Ersteller der Vorlage gehören
+--   (nicht dem Mitglied, das die Gruppe zufällig gerade öffnet).
+-- * Jede Vorlage läuft in einem eigenen Block: Eine fehlerhafte Vorlage (z.B. Anteil eines
+--   entfernten Mitglieds) wird pausiert, statt die Verarbeitung aller Vorlagen zu blockieren.
 create or replace function public.split_process_recurring(p_group_id bigint)
 returns integer
 language plpgsql
-security invoker set search_path = public
+security definer set search_path = public
 as $$
 declare
     r       public.split_recurring_expenses%rowtype;
     v_count integer := 0;
+    v_made  integer;
     v_loops integer;
     v_id    uuid;
+    v_sum   numeric(12, 2);
 begin
+    if not public.split_is_group_member(p_group_id) then
+        raise exception 'Keine Berechtigung';
+    end if;
+
     for r in
         select * from public.split_recurring_expenses
         where group_id = p_group_id and active and next_date <= current_date
         for update
     loop
-        v_loops := 0;
-        while r.next_date <= current_date and v_loops < 60 loop
-            insert into public.split_expenses (group_id, title, amount, paid_by, category, expense_date, split_mode, recurring_id)
-            values (r.group_id, r.title, r.amount, r.paid_by, r.category, r.next_date, r.split_mode, r.id)
-            returning id into v_id;
-
-            insert into public.split_expense_shares (expense_id, member_id, amount, weight)
-            select v_id, (s ->> 'member_id')::uuid, (s ->> 'amount')::numeric, (s ->> 'weight')::numeric
+        begin
+            -- Anteile müssen zu Mitgliedern der Gruppe gehören und den Betrag ergeben
+            select coalesce(sum((s ->> 'amount')::numeric), 0) into v_sum
             from jsonb_array_elements(r.shares) s
-            where (s ->> 'amount')::numeric > 0;
+            join public.split_group_members m on m.id = (s ->> 'member_id')::uuid and m.group_id = r.group_id;
 
-            r.next_date := case r.repeat_interval
-                when 'weekly' then r.next_date + interval '1 week'
-                when 'yearly' then r.next_date + interval '1 year'
-                else r.next_date + interval '1 month'
-            end;
-            v_count := v_count + 1;
-            v_loops := v_loops + 1;
-        end loop;
+            if v_sum <> r.amount then
+                raise exception 'Aufteilung passt nicht mehr zu den Mitgliedern';
+            end if;
 
-        update public.split_recurring_expenses set next_date = r.next_date where id = r.id;
+            v_loops := 0;
+            v_made  := 0;
+            while r.next_date <= current_date and v_loops < 60 loop
+                insert into public.split_expenses (group_id, title, amount, paid_by, category, expense_date, split_mode,
+                                                   recurring_id, created_by)
+                values (r.group_id, r.title, r.amount, r.paid_by, r.category, r.next_date, r.split_mode, r.id, r.created_by)
+                returning id into v_id;
+
+                insert into public.split_expense_shares (expense_id, member_id, amount, weight)
+                select v_id, (s ->> 'member_id')::uuid, (s ->> 'amount')::numeric, (s ->> 'weight')::numeric
+                from jsonb_array_elements(r.shares) s
+                where (s ->> 'amount')::numeric > 0;
+
+                r.next_date := public.split_next_occurrence(r.next_date, r.repeat_interval, r.anchor_day);
+                v_made  := v_made + 1;
+                v_loops := v_loops + 1;
+            end loop;
+
+            update public.split_recurring_expenses set next_date = r.next_date where id = r.id;
+            v_count := v_count + v_made;
+        exception when others then
+            -- Vorlage pausieren, damit sie sichtbar wird und korrigiert werden kann
+            update public.split_recurring_expenses set active = false where id = r.id;
+        end;
     end loop;
 
     return v_count;
+end;
+$$;
+
+-- Push-Abo des Geräts speichern. Ein Gerät (endpoint) gehört immer dem zuletzt
+-- angemeldeten Benutzer – auch wenn es vorher von jemand anderem abonniert wurde.
+create or replace function public.split_save_push_subscription(p_endpoint text, p_p256dh text, p_auth text)
+returns void
+language plpgsql
+security definer set search_path = public
+as $$
+begin
+    if auth.uid() is null then
+        raise exception 'Nicht angemeldet';
+    end if;
+
+    insert into public.split_push_subscriptions (user_id, endpoint, p256dh, auth)
+    values (auth.uid(), p_endpoint, p_p256dh, p_auth)
+    on conflict (endpoint) do update
+        set user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth;
+end;
+$$;
+
+-- Anzeigenamen des angemeldeten Benutzers in allen Gruppen aus dem Profil übernehmen
+create or replace function public.split_sync_display_name()
+returns void
+language plpgsql
+security definer set search_path = public
+as $$
+begin
+    if auth.uid() is null then
+        raise exception 'Nicht angemeldet';
+    end if;
+
+    update public.split_group_members
+    set display_name = public.split_display_name(auth.uid())
+    where user_id = auth.uid();
+end;
+$$;
+
+-- Gruppenwährung ändern und alle Beträge mit dem angegebenen Kurs umrechnen
+-- (1 alte Währung = p_rate neue Währung). Rundungsdifferenzen der Anteile werden
+-- dem größten Anteil zugeschlagen, damit jede Aufteilung weiterhin aufgeht.
+create or replace function public.split_change_group_currency(p_group_id bigint, p_currency text, p_rate numeric)
+returns void
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+    v_old text;
+    r     public.split_recurring_expenses%rowtype;
+    v_shares jsonb;
+    v_diff   numeric(12, 2);
+begin
+    if not public.split_is_group_member(p_group_id) then
+        raise exception 'Keine Berechtigung';
+    end if;
+    if p_rate is null or p_rate <= 0 then
+        raise exception 'Ungültiger Umrechnungskurs';
+    end if;
+
+    select currency into v_old from public.split_groups where id = p_group_id for update;
+    if v_old = p_currency then
+        return;
+    end if;
+
+    -- Ausgaben: Ursprungsbetrag merken, damit die Umrechnung nachvollziehbar bleibt
+    update public.split_expenses set
+        original_amount   = case when original_currency = p_currency then null
+                                 when original_currency is null then amount
+                                 else original_amount end,
+        original_currency = case when original_currency = p_currency then null
+                                 when original_currency is null then v_old
+                                 else original_currency end,
+        exchange_rate     = case when original_currency = p_currency then 1
+                                 when original_currency is null then p_rate
+                                 else round(exchange_rate * p_rate, 6) end,
+        -- War die Ausgabe schon in der neuen Währung, den Originalbetrag nehmen (keine doppelte Rundung)
+        amount            = case when original_currency = p_currency and original_amount is not null then original_amount
+                                 else greatest(round(amount * p_rate, 2), 0.01) end
+    where group_id = p_group_id;
+
+    update public.split_expense_shares s set amount = round(s.amount * p_rate, 2)
+    from public.split_expenses e
+    where e.id = s.expense_id and e.group_id = p_group_id;
+
+    with diff as (
+        select e.id, e.amount - sum(s.amount) as d
+        from public.split_expenses e
+        join public.split_expense_shares s on s.expense_id = e.id
+        where e.group_id = p_group_id
+        group by e.id, e.amount
+        having e.amount - sum(s.amount) <> 0
+    ), target as (
+        select distinct on (s.expense_id) s.id, diff.d
+        from public.split_expense_shares s
+        join diff on diff.id = s.expense_id
+        order by s.expense_id, s.amount desc
+    )
+    update public.split_expense_shares s set amount = s.amount + target.d
+    from target where s.id = target.id;
+
+    update public.split_settlements set amount = greatest(round(amount * p_rate, 2), 0.01)
+    where group_id = p_group_id;
+
+    -- Vorlagen wiederkehrender Ausgaben
+    for r in select * from public.split_recurring_expenses where group_id = p_group_id loop
+        select coalesce(jsonb_agg(jsonb_set(s, '{amount}', to_jsonb(round((s ->> 'amount')::numeric * p_rate, 2))) order by ord), '[]'::jsonb)
+        into v_shares
+        from jsonb_array_elements(r.shares) with ordinality as x(s, ord);
+
+        r.amount := greatest(round(r.amount * p_rate, 2), 0.01);
+        select r.amount - coalesce(sum((s ->> 'amount')::numeric), 0) into v_diff from jsonb_array_elements(v_shares) s;
+
+        if v_diff <> 0 and jsonb_array_length(v_shares) > 0 then
+            -- Differenz dem ersten Anteil mit Betrag zuschlagen
+            v_shares := (
+                select jsonb_agg(case when ord = (select min(o2) from jsonb_array_elements(v_shares) with ordinality as y(s2, o2)
+                                                   where (s2 ->> 'amount')::numeric > 0)
+                                      then jsonb_set(s, '{amount}', to_jsonb((s ->> 'amount')::numeric + v_diff))
+                                      else s end order by ord)
+                from jsonb_array_elements(v_shares) with ordinality as x(s, ord));
+        end if;
+
+        update public.split_recurring_expenses set amount = r.amount, shares = v_shares where id = r.id;
+    end loop;
+
+    update public.split_groups set currency = p_currency where id = p_group_id;
 end;
 $$;
 
@@ -526,6 +763,9 @@ revoke all on function public.split_get_invite(text)              from public, a
 revoke all on function public.split_join_group(text, uuid)        from public, anon;
 revoke all on function public.split_regenerate_invite(bigint)     from public, anon;
 revoke all on function public.split_delete_my_data()              from public, anon;
+revoke all on function public.split_save_push_subscription(text, text, text)     from public, anon;
+revoke all on function public.split_sync_display_name()                          from public, anon;
+revoke all on function public.split_change_group_currency(bigint, text, numeric) from public, anon;
 
 grant execute on function public.split_find_user(text)            to authenticated;
 grant execute on function public.split_save_expense(jsonb, jsonb)  to authenticated;
@@ -535,6 +775,9 @@ grant execute on function public.split_get_invite(text)            to authentica
 grant execute on function public.split_join_group(text, uuid)      to authenticated;
 grant execute on function public.split_regenerate_invite(bigint)   to authenticated;
 grant execute on function public.split_delete_my_data()            to authenticated;
+grant execute on function public.split_save_push_subscription(text, text, text)     to authenticated;
+grant execute on function public.split_sync_display_name()                          to authenticated;
+grant execute on function public.split_change_group_currency(bigint, text, numeric) to authenticated;
 
 -- ---------------------------------------------------------------------
 -- 5. Row Level Security
@@ -556,7 +799,8 @@ alter table public.split_push_subscriptions enable row level security;
 -- Gruppen
 drop policy if exists "split_groups_select" on public.split_groups;
 create policy "split_groups_select" on public.split_groups
-    for select to authenticated using (public.split_is_group_member(id));
+    -- created_by direkt prüfen: beim Anlegen (insert … returning) sieht die Hilfsfunktion die neue Zeile noch nicht
+    for select to authenticated using (created_by = auth.uid() or public.split_is_group_member(id));
 
 drop policy if exists "split_groups_insert" on public.split_groups;
 create policy "split_groups_insert" on public.split_groups
@@ -600,7 +844,7 @@ create policy "split_expenses_select" on public.split_expenses
 
 drop policy if exists "split_expenses_insert" on public.split_expenses;
 create policy "split_expenses_insert" on public.split_expenses
-    for insert to authenticated with check (public.split_is_group_member(group_id));
+    for insert to authenticated with check (public.split_is_group_member(group_id) and created_by = auth.uid());
 
 drop policy if exists "split_expenses_update" on public.split_expenses;
 create policy "split_expenses_update" on public.split_expenses
@@ -632,7 +876,7 @@ create policy "split_settlements_select" on public.split_settlements
 
 drop policy if exists "split_settlements_insert" on public.split_settlements;
 create policy "split_settlements_insert" on public.split_settlements
-    for insert to authenticated with check (public.split_is_group_member(group_id));
+    for insert to authenticated with check (public.split_is_group_member(group_id) and created_by = auth.uid());
 
 drop policy if exists "split_settlements_update" on public.split_settlements;
 create policy "split_settlements_update" on public.split_settlements
@@ -653,7 +897,7 @@ create policy "split_recurring_select" on public.split_recurring_expenses
 
 drop policy if exists "split_recurring_insert" on public.split_recurring_expenses;
 create policy "split_recurring_insert" on public.split_recurring_expenses
-    for insert to authenticated with check (public.split_is_group_member(group_id));
+    for insert to authenticated with check (public.split_is_group_member(group_id) and created_by = auth.uid());
 
 drop policy if exists "split_recurring_update" on public.split_recurring_expenses;
 create policy "split_recurring_update" on public.split_recurring_expenses
@@ -715,7 +959,8 @@ begin
         create publication supabase_realtime;
     end if;
 
-    foreach t in array array['split_expenses', 'split_expense_shares', 'split_settlements', 'split_group_members', 'split_groups']
+    foreach t in array array['split_expenses', 'split_expense_shares', 'split_settlements', 'split_group_members', 'split_groups',
+                             'split_recurring_expenses']
     loop
         if not exists (
             select 1 from pg_publication_tables

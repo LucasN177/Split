@@ -2,14 +2,14 @@ using Split.Core.Interfaces.Infrastructure;
 using Split.Core.Interfaces.Response;
 using Split.Core.Models;
 using Split.Core.Models.Database;
-using Supabase.Postgrest;
+using static Split.Infrastructure.QueryHelpers;
 using static Supabase.Postgrest.Constants;
 
 namespace Split.Infrastructure;
 
 public class ExpenseRepository(Supabase.Client client) : IExpenseRepository
 {
-    private static readonly QueryOptions ReturnRepresentation = new() { Returning = QueryOptions.ReturnType.Representation };
+    private const string NoPermission = "Nicht gefunden oder keine Berechtigung.";
 
     public async Task<IResponse<List<ExpenseDto>>> GetExpenses(IReadOnlyCollection<string> groupIds)
     {
@@ -18,12 +18,17 @@ public class ExpenseRepository(Supabase.Client client) : IExpenseRepository
 
         try
         {
-            var result = await client.From<ExpenseDto>()
-                .Filter("group_id", Operator.In, groupIds.ToList())
+            var expenses = await GetAllByIds<ExpenseDto>(groupIds, ids => client.From<ExpenseDto>()
+                .Filter("group_id", Operator.In, ids)
                 .Order(x => x.ExpenseDate, Ordering.Descending)
                 .Order(x => x.CreatedAt, Ordering.Descending)
-                .Get();
-            return Response<List<ExpenseDto>>.Success(result.Models);
+                .Order(x => x.Id, Ordering.Ascending));
+
+            // Bei mehreren Blöcken die Gesamtsortierung wiederherstellen
+            return Response<List<ExpenseDto>>.Success(expenses
+                .OrderByDescending(e => e.ExpenseDate)
+                .ThenByDescending(e => e.CreatedAt)
+                .ToList());
         }
         catch (Exception ex)
         {
@@ -38,10 +43,10 @@ public class ExpenseRepository(Supabase.Client client) : IExpenseRepository
 
         try
         {
-            var result = await client.From<ExpenseShareDto>()
-                .Filter("expense_id", Operator.In, expenseIds.ToList())
-                .Get();
-            return Response<List<ExpenseShareDto>>.Success(result.Models);
+            var shares = await GetAllByIds<ExpenseShareDto>(expenseIds, ids => client.From<ExpenseShareDto>()
+                .Filter("expense_id", Operator.In, ids)
+                .Order(x => x.Id, Ordering.Ascending));
+            return Response<List<ExpenseShareDto>>.Success(shares);
         }
         catch (Exception ex)
         {
@@ -49,7 +54,7 @@ public class ExpenseRepository(Supabase.Client client) : IExpenseRepository
         }
     }
 
-    public async Task<IResponse<string>> SaveExpense(ExpenseDto expense, List<ExpenseShareDto> shares)
+    public async Task<IResponse<string>> SaveExpense(ExpenseDto expense, List<ExpenseShareDto> shares, string? clientRef = null)
     {
         try
         {
@@ -70,7 +75,8 @@ public class ExpenseRepository(Supabase.Client client) : IExpenseRepository
                     ["split_mode"] = expense.SplitMode,
                     ["original_amount"] = expense.OriginalAmount,
                     ["original_currency"] = expense.OriginalCurrency,
-                    ["exchange_rate"] = expense.ExchangeRate
+                    ["exchange_rate"] = expense.ExchangeRate,
+                    ["client_ref"] = clientRef
                 },
                 ["p_shares"] = shares.Select(s => new Dictionary<string, object?>
                 {
@@ -95,8 +101,12 @@ public class ExpenseRepository(Supabase.Client client) : IExpenseRepository
     {
         try
         {
-            await client.From<ExpenseDto>().Where(x => x.Id == expenseId).Delete();
-            return Response.Success();
+            if (await DeleteChecked(client, new ExpenseDto { Id = expenseId }))
+                return Response.Success();
+
+            // Schon gelöscht (z.B. von einem anderen Mitglied) zählt als Erfolg; sonst fehlt die Berechtigung
+            var stillThere = await client.From<ExpenseDto>().Where(x => x.Id == expenseId).Get();
+            return stillThere.Models.Count == 0 ? Response.Success() : Response.Failure(NoPermission, null);
         }
         catch (Exception ex)
         {
@@ -111,11 +121,11 @@ public class ExpenseRepository(Supabase.Client client) : IExpenseRepository
 
         try
         {
-            var result = await client.From<SettlementDto>()
-                .Filter("group_id", Operator.In, groupIds.ToList())
+            var settlements = await GetAllByIds<SettlementDto>(groupIds, ids => client.From<SettlementDto>()
+                .Filter("group_id", Operator.In, ids)
                 .Order(x => x.SettledAt, Ordering.Descending)
-                .Get();
-            return Response<List<SettlementDto>>.Success(result.Models);
+                .Order(x => x.Id, Ordering.Ascending));
+            return Response<List<SettlementDto>>.Success(settlements.OrderByDescending(s => s.SettledAt).ToList());
         }
         catch (Exception ex)
         {
@@ -131,6 +141,11 @@ public class ExpenseRepository(Supabase.Client client) : IExpenseRepository
             var result = await client.From<SettlementDto>().Insert(settlement, ReturnRepresentation);
             return result.Model is not null ? Response<SettlementDto>.Success(result.Model) : Response<SettlementDto>.Failure("Zahlung konnte nicht gespeichert werden");
         }
+        catch (Exception ex) when (settlement.ClientRef is not null && IsDuplicate(ex, "client_ref"))
+        {
+            // Offline erfasste Zahlung wurde bereits übertragen (Antwort ging verloren)
+            return Response<SettlementDto>.Success(settlement);
+        }
         catch (Exception ex)
         {
             return Response<SettlementDto>.Failure(ex);
@@ -141,15 +156,15 @@ public class ExpenseRepository(Supabase.Client client) : IExpenseRepository
     {
         try
         {
-            await client.From<SettlementDto>()
+            var result = await client.From<SettlementDto>()
                 .Where(x => x.Id == settlement.Id)
                 .Set(x => x.FromMember, settlement.FromMember)
                 .Set(x => x.ToMember, settlement.ToMember)
                 .Set(x => x.Amount, settlement.Amount)
                 .Set(x => x.Note, settlement.Note)
                 .Set(x => x.SettledAt, settlement.SettledAt)
-                .Update();
-            return Response.Success();
+                .Update(ReturnRepresentation);
+            return result.Models.Count > 0 ? Response.Success() : Response.Failure(NoPermission, null);
         }
         catch (Exception ex)
         {
@@ -161,8 +176,11 @@ public class ExpenseRepository(Supabase.Client client) : IExpenseRepository
     {
         try
         {
-            await client.From<SettlementDto>().Where(x => x.Id == settlementId).Delete();
-            return Response.Success();
+            if (await DeleteChecked(client, new SettlementDto { Id = settlementId }))
+                return Response.Success();
+
+            var stillThere = await client.From<SettlementDto>().Where(x => x.Id == settlementId).Get();
+            return stillThere.Models.Count == 0 ? Response.Success() : Response.Failure(NoPermission, null);
         }
         catch (Exception ex)
         {
@@ -174,11 +192,11 @@ public class ExpenseRepository(Supabase.Client client) : IExpenseRepository
     {
         try
         {
-            var result = await client.From<RecurringExpenseDto>()
+            var result = await GetAll(() => client.From<RecurringExpenseDto>()
                 .Where(x => x.GroupId == groupId)
                 .Order(x => x.NextDate, Ordering.Ascending)
-                .Get();
-            return Response<List<RecurringExpenseDto>>.Success(result.Models);
+                .Order(x => x.Id, Ordering.Ascending));
+            return Response<List<RecurringExpenseDto>>.Success(result);
         }
         catch (Exception ex)
         {
@@ -194,12 +212,11 @@ public class ExpenseRepository(Supabase.Client client) : IExpenseRepository
             {
                 recurring.CreatedBy = client.Auth.CurrentUser?.Id ?? throw new InvalidOperationException("Nicht angemeldet");
                 await client.From<RecurringExpenseDto>().Insert(recurring);
+                return Response.Success();
             }
-            else
-            {
-                await client.From<RecurringExpenseDto>().Update(recurring);
-            }
-            return Response.Success();
+
+            var result = await client.From<RecurringExpenseDto>().Update(recurring, ReturnRepresentation);
+            return result.Models.Count > 0 ? Response.Success() : Response.Failure(NoPermission, null);
         }
         catch (Exception ex)
         {
@@ -211,8 +228,9 @@ public class ExpenseRepository(Supabase.Client client) : IExpenseRepository
     {
         try
         {
-            await client.From<RecurringExpenseDto>().Where(x => x.Id == recurringId).Delete();
-            return Response.Success();
+            return await DeleteChecked(client, new RecurringExpenseDto { Id = recurringId })
+                ? Response.Success()
+                : Response.Failure(NoPermission, null);
         }
         catch (Exception ex)
         {
@@ -232,4 +250,7 @@ public class ExpenseRepository(Supabase.Client client) : IExpenseRepository
             return Response<int>.Failure(ex);
         }
     }
+
+    private static bool IsDuplicate(Exception ex, string column)
+        => ex.Message.Contains("duplicate", StringComparison.OrdinalIgnoreCase) && ex.Message.Contains(column, StringComparison.OrdinalIgnoreCase);
 }

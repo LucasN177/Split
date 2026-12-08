@@ -17,15 +17,35 @@
         <MudTextField @bind-Value="_model.Description" Label="Beschreibung (optional)" Variant="Variant.Outlined"
                       Lines="2" MaxLength="250" Class="mb-3" />
         <MudSelect T="string" @bind-Value="_model.Currency" Label="Währung" Variant="Variant.Outlined">
-            @foreach (var currency in Money.Currencies)
+            @foreach (var currency in Money.CurrenciesWith(Group?.Currency))
             {
                 <MudSelectItem Value="@currency">@currency (@Money.Symbol(currency))</MudSelectItem>
             }
         </MudSelect>
+
+        @if (CurrencyChanged)
+        {
+            <MudPaper Outlined="true" Class="pa-3 mt-3">
+                <MudText Typo="Typo.body2" Class="mb-2">
+                    Alle Ausgaben, Zahlungen und wiederkehrenden Ausgaben werden von @Group!.Currency in @_model.Currency umgerechnet.
+                    Bei Ausgaben bleibt der ursprüngliche Betrag sichtbar.
+                </MudText>
+                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+                    <MudText Typo="Typo.body2">1 @Group!.Currency =</MudText>
+                    <div style="width: 9rem;">
+                        <MudNumericField T="decimal" @bind-Value="_rate" Variant="Variant.Text" Margin="Margin.Dense"
+                                         Min="0" Format="N4" Culture="Money.Culture" HideSpinButtons="true"
+                                         Adornment="Adornment.End" AdornmentText="@_model.Currency" />
+                    </div>
+                </MudStack>
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">Umrechnungskurs bitte selbst eintragen.</MudText>
+            </MudPaper>
+        }
     </DialogContent>
     <DialogActions>
         <MudButton OnClick="() => MudDialog.Cancel()">Abbrechen</MudButton>
-        <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(_busy || string.IsNullOrWhiteSpace(_model.Name))" OnClick="Save">
+        <MudButton Color="Color.Primary" Variant="Variant.Filled"
+                   Disabled="@(_busy || string.IsNullOrWhiteSpace(_model.Name) || (CurrencyChanged && _rate <= 0))" OnClick="Save">
             @(IsNew ? "Erstellen" : "Speichern")
         </MudButton>
     </DialogActions>
@@ -38,10 +58,12 @@
     [Parameter] public GroupDto? Group { get; set; }
 
     private GroupDto _model = new();
+    private decimal _rate;
     private bool _busy;
     private string? _error;
 
     private bool IsNew => Group is null;
+    private bool CurrencyChanged => !IsNew && _model.Currency != Group!.Currency;
 
     protected override void OnInitialized()
     {
@@ -62,15 +84,17 @@
                 MudDialog.Close(DialogResult.Ok(result.Data));
             else
                 _error = result.ErrorMessage;
+            return;
         }
+
+        var update = await GroupService.UpdateGroup(_model);
+        if (update.IsSuccess && CurrencyChanged)
+            update = await GroupService.ChangeCurrency(_model.Id, _model.Currency, _rate);
+        _busy = false;
+
+        if (update.IsSuccess)
+            MudDialog.Close(DialogResult.Ok(_model));
         else
-        {
-            var result = await GroupService.UpdateGroup(_model);
-            _busy = false;
-            if (result.IsSuccess)
-                MudDialog.Close(DialogResult.Ok(_model));
-            else
-                _error = result.ErrorMessage;
-        }
+            _error = update.ErrorMessage;
     }
 }

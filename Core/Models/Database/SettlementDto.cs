@@ -1,3 +1,4 @@
+using Newtonsoft.Json;
 using Supabase.Postgrest.Attributes;
 using Supabase.Postgrest.Models;
 
@@ -26,6 +27,10 @@ public class SettlementDto : BaseModel
 
     [Column("settled_at")]
     public DateTime SettledAt { get; set; } = DateTime.Today;
+
+    /// <summary>Vom Gerät vergebene ID offline erfasster Zahlungen (verhindert Duplikate beim Synchronisieren).</summary>
+    [Column("client_ref", NullValueHandling.Ignore, ignoreOnUpdate: true)]
+    public string? ClientRef { get; set; }
 
     [Column("created_by", ignoreOnUpdate: true)]
     public string? CreatedBy { get; set; }

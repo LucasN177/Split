@@ -76,6 +76,23 @@ public class PushService(IJSRuntime jsRuntime, IPushRepository pushRepository, I
         }
     }
 
+    /// <summary>
+    /// Beim Abmelden: Abo dieses Geräts beenden, damit der abgemeldete Benutzer hier keine
+    /// Benachrichtigungen mehr bekommt. Fehler werden ignoriert – das Abmelden geht immer vor.
+    /// </summary>
+    public async Task UnsubscribeOnLogout()
+    {
+        try
+        {
+            if (await IsAvailable() && await IsSubscribed())
+                await Unsubscribe();
+        }
+        catch (Exception)
+        {
+            // ignorieren
+        }
+    }
+
     private sealed class PushSubscriptionInfo
     {
         public string Endpoint { get; set; } = string.Empty;

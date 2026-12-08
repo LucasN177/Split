@@ -6,6 +6,7 @@
 @inject PushService PushService
 @inject IGroupService GroupService
 @inject IDialogService DialogService
+@inject SessionService Session
 
 <PageTitle>Einstellungen – Split</PageTitle>
 
@@ -204,17 +205,25 @@
         _profile.Vorname = _profile.Vorname.Trim();
         _profile.Nachname = _profile.Nachname.Trim();
         var result = await AuthService.UpdateUserMetadata(_profile);
-        _busy = false;
-
         if (result.IsSuccess)
-            Snackbar.Add("Profil gespeichert.", Severity.Success);
+        {
+            // Neuen Namen auch in allen Gruppen anzeigen
+            var sync = await GroupService.SyncDisplayName();
+            Snackbar.Add(sync.IsSuccess
+                    ? "Profil gespeichert."
+                    : $"Profil gespeichert, Name in den Gruppen aber nicht aktualisiert: {sync.ErrorMessage}",
+                sync.IsSuccess ? Severity.Success : Severity.Warning);
+        }
         else
+        {
             Snackbar.Add($"Speichern fehlgeschlagen: {result.ErrorMessage}", Severity.Error);
+        }
+        _busy = false;
     }
 
     private async Task Logout()
     {
-        await AuthService.Logout();
-        Navigation.NavigateTo("login", replace: true);
+        if (await Session.Logout(DialogService))
+            Navigation.NavigateTo("login", replace: true);
     }
 }

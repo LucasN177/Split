@@ -11,4 +11,7 @@ public interface IReceiptRepository
     public Task<IResponse<string>> GetUrl(string path);
 
     public Task<IResponse> Delete(string path);
+
+    /// <summary>Löscht alle Belege einer Gruppe (vor dem Löschen der Gruppe).</summary>
+    public Task<IResponse> DeleteGroupFolder(string groupId);
 }

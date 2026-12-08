@@ -2,23 +2,23 @@ using Split.Core.Interfaces.Infrastructure;
 using Split.Core.Interfaces.Response;
 using Split.Core.Models;
 using Split.Core.Models.Database;
-using Supabase.Postgrest;
+using static Split.Infrastructure.QueryHelpers;
 using static Supabase.Postgrest.Constants;
 
 namespace Split.Infrastructure;
 
 public class GroupRepository(Supabase.Client client) : IGroupRepository
 {
-    private static readonly QueryOptions ReturnRepresentation = new() { Returning = QueryOptions.ReturnType.Representation };
+    private const string NoPermission = "Nicht gefunden oder keine Berechtigung.";
 
     public async Task<IResponse<List<GroupDto>>> GetGroups()
     {
         try
         {
-            var result = await client.From<GroupDto>()
+            var result = await GetAll(() => client.From<GroupDto>()
                 .Order(x => x.CreatedAt, Ordering.Descending)
-                .Get();
-            return Response<List<GroupDto>>.Success(result.Models);
+                .Order(x => x.Id, Ordering.Ascending));
+            return Response<List<GroupDto>>.Success(result);
         }
         catch (Exception ex)
         {
@@ -58,12 +58,30 @@ public class GroupRepository(Supabase.Client client) : IGroupRepository
     {
         try
         {
-            await client.From<GroupDto>()
+            // Die Währung wird nur über ChangeCurrency geändert (Beträge werden umgerechnet)
+            var result = await client.From<GroupDto>()
                 .Where(x => x.Id == group.Id)
                 .Set(x => x.Name, group.Name)
                 .Set(x => x.Description!, group.Description ?? string.Empty)
-                .Set(x => x.Currency, group.Currency)
-                .Update();
+                .Update(ReturnRepresentation);
+            return result.Models.Count > 0 ? Response.Success() : Response.Failure(NoPermission, null);
+        }
+        catch (Exception ex)
+        {
+            return Response.Failure(ex.Message, ex);
+        }
+    }
+
+    public async Task<IResponse> ChangeCurrency(string groupId, string currency, decimal rate)
+    {
+        try
+        {
+            await client.Rpc("split_change_group_currency", new Dictionary<string, object>
+            {
+                ["p_group_id"] = groupId,
+                ["p_currency"] = currency,
+                ["p_rate"] = rate
+            });
             return Response.Success();
         }
         catch (Exception ex)
@@ -76,8 +94,9 @@ public class GroupRepository(Supabase.Client client) : IGroupRepository
     {
         try
         {
-            await client.From<GroupDto>().Where(x => x.Id == groupId).Delete();
-            return Response.Success();
+            return await DeleteChecked(client, new GroupDto { Id = groupId })
+                ? Response.Success()
+                : Response.Failure("Nur der Admin kann die Gruppe löschen.", null);
         }
         catch (Exception ex)
         {
@@ -92,11 +111,11 @@ public class GroupRepository(Supabase.Client client) : IGroupRepository
 
         try
         {
-            var result = await client.From<GroupMemberDto>()
-                .Filter("group_id", Operator.In, groupIds.ToList())
+            var members = await GetAllByIds<GroupMemberDto>(groupIds, ids => client.From<GroupMemberDto>()
+                .Filter("group_id", Operator.In, ids)
                 .Order(x => x.CreatedAt, Ordering.Ascending)
-                .Get();
-            return Response<List<GroupMemberDto>>.Success(result.Models);
+                .Order(x => x.Id, Ordering.Ascending));
+            return Response<List<GroupMemberDto>>.Success(members.OrderBy(m => m.CreatedAt).ToList());
         }
         catch (Exception ex)
         {
@@ -121,8 +140,9 @@ public class GroupRepository(Supabase.Client client) : IGroupRepository
     {
         try
         {
-            await client.From<GroupMemberDto>().Where(x => x.Id == memberId).Delete();
-            return Response.Success();
+            return await DeleteChecked(client, new GroupMemberDto { Id = memberId })
+                ? Response.Success()
+                : Response.Failure("Nur der Admin kann Mitglieder entfernen.", null);
         }
         catch (Exception ex)
         {
@@ -152,11 +172,11 @@ public class GroupRepository(Supabase.Client client) : IGroupRepository
     {
         try
         {
-            await client.From<GroupMemberDto>()
+            var result = await client.From<GroupMemberDto>()
                 .Where(x => x.Id == memberId)
                 .Set(x => x.DisplayName, displayName)
-                .Update();
-            return Response.Success();
+                .Update(ReturnRepresentation);
+            return result.Models.Count > 0 ? Response.Success() : Response.Failure(NoPermission, null);
         }
         catch (Exception ex)
         {
@@ -214,6 +234,19 @@ public class GroupRepository(Supabase.Client client) : IGroupRepository
         catch (Exception ex)
         {
             return Response<string>.Failure(ex);
+        }
+    }
+
+    public async Task<IResponse> SyncDisplayName()
+    {
+        try
+        {
+            await client.Rpc("split_sync_display_name", null);
+            return Response.Success();
+        }
+        catch (Exception ex)
+        {
+            return Response.Failure(ex.Message, ex);
         }
     }
 
