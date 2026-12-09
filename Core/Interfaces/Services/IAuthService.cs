@@ -17,6 +17,9 @@ public interface IAuthService
     /// <summary>Stellt eine gespeicherte Session wieder her (beim App-Start).</summary>
     public Task Initialize();
 
+    /// <summary>Erneuert die Session, wenn sie bald abläuft (z.B. vor dem Synchronisieren).</summary>
+    public Task EnsureFreshSession();
+
     public Task<IResponse<User?>> GetCurrentUser();
 
     public Task<IResponse<Session?>> GetCurrentSession();

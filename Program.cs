@@ -32,13 +32,16 @@ if (string.IsNullOrWhiteSpace(url) || !Uri.IsWellFormedUriString(url, UriKind.Ab
 if (string.IsNullOrWhiteSpace(key) || key == "SUPABASE_KEY")
     throw new InvalidOperationException("Supabase:AnonKey ist nicht konfiguriert. Siehe README.");
 
+builder.Services.AddSingleton<LocalStorageSessionPersistence>();
 builder.Services.AddSingleton<Client>(provider =>
     new Client(
         url, key, new SupabaseOptions
         {
-            AutoRefreshToken = true,
+            // Der eingebaute Refresh-Timer verwirft abgelaufene Sessions, ohne den Server zu fragen.
+            // Die Session wird stattdessen von AuthRepository.EnsureFreshSession erneuert.
+            AutoRefreshToken = false,
             AutoConnectRealtime = false,
-            SessionHandler = new LocalStorageSessionPersistence(provider.GetRequiredService<IJSRuntime>())
+            SessionHandler = provider.GetRequiredService<LocalStorageSessionPersistence>()
         }
     )
 );

@@ -8,8 +8,28 @@ using Task = System.Threading.Tasks.Task;
 
 namespace Split.Services;
 
-public class AuthService(IAuthRepository authRepository) : IAuthService
+public class AuthService : IAuthService, IDisposable
 {
+    /// <summary>So oft wird geprüft, ob die Session erneuert werden muss.</summary>
+    private static readonly TimeSpan RefreshCheckInterval = TimeSpan.FromMinutes(1);
+
+    private readonly IAuthRepository authRepository;
+    private readonly ConnectivityService connectivity;
+    private Timer? _refreshTimer;
+    private Task? _refreshing;
+
+    public AuthService(IAuthRepository authRepository, ConnectivityService connectivity)
+    {
+        this.authRepository = authRepository;
+        this.connectivity = connectivity;
+
+        // Wieder online: abgelaufene Session sofort erneuern, bevor Daten geladen werden
+        connectivity.StatusChanged += async online =>
+        {
+            if (online) await EnsureFreshSession();
+        };
+    }
+
     public Session? CurrentSession { get; set; }
     public User? CurrentUser { get; set; }
     public UserDto? CurrentProfile { get; private set; }
@@ -21,7 +41,37 @@ public class AuthService(IAuthRepository authRepository) : IAuthService
     {
         await authRepository.Initialize();
         await RefreshState();
+
+        // Eigener Refresh statt des eingebauten Timers (der abgelaufene Sessions verwirft)
+        _refreshTimer ??= new Timer(_ => _ = EnsureFreshSession(), null, RefreshCheckInterval, RefreshCheckInterval);
     }
+
+    public Task EnsureFreshSession()
+    {
+        if (!IsAuthenticated || !connectivity.IsOnline) return Task.CompletedTask;
+        // Läuft schon eine Erneuerung, auf diese warten (nie zwei Refreshs gleichzeitig: Token-Rotation)
+        if (_refreshing is { IsCompleted: false } running) return running;
+        return _refreshing = RefreshCore();
+    }
+
+    private async Task RefreshCore()
+    {
+        var result = await authRepository.EnsureFreshSession();
+        if (!result.IsSuccess && result.ErrorMessage == Split.Infrastructure.AuthRepository.SessionExpiredMessage)
+        {
+            // Refresh-Token ungültig → abgemeldet; Oberfläche leitet zur Anmeldung
+            CurrentSession = null;
+            CurrentUser = null;
+            CurrentProfile = null;
+            AuthStateChanged?.Invoke();
+        }
+        else if (result.IsSuccess)
+        {
+            CurrentSession = (await authRepository.GetCurrentSession()).Data;
+        }
+    }
+
+    public void Dispose() => _refreshTimer?.Dispose();
 
     public async Task<IResponse<User?>> GetCurrentUser()
     {

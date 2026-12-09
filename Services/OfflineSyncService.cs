@@ -93,6 +93,9 @@ public class OfflineSyncService
         // darf weder dessen Warteschlange verändert noch mit dessen Anmeldung übertragen werden.
         var userId = _authService.CurrentUser?.Id;
         if (_syncing || !_connectivity.IsOnline || userId is null) return 0;
+        // Nach längerer Offline-Zeit ist das Token abgelaufen – erst erneuern
+        await _authService.EnsureFreshSession();
+        if (_authService.CurrentUser?.Id != userId) return 0;
         var key = KeyFor(userId);
         var snapshot = Read(key);
         if (snapshot.Count == 0) return 0;

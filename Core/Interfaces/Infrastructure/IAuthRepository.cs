@@ -6,7 +6,14 @@ namespace Split.Core.Interfaces.Infrastructure;
 
 public interface IAuthRepository
 {
+    /// <summary>Lädt die gespeicherte Session und erneuert sie bei Bedarf.</summary>
     public Task<IResponse> Initialize();
+
+    /// <summary>
+    /// Erneuert die Session, wenn sie bald abläuft. Bei ungültigem Refresh-Token wird abgemeldet
+    /// (Fehlermeldung "Sitzung abgelaufen"); ohne Verbindung bleibt die Session erhalten.
+    /// </summary>
+    public Task<IResponse> EnsureFreshSession();
 
     public Task<IResponse<Session>> Login(string email, string password);
 

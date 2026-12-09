@@ -8,24 +8,80 @@ using Task = System.Threading.Tasks.Task;
 
 namespace Split.Infrastructure;
 
-public class AuthRepository(Supabase.Client client): IAuthRepository
+public class AuthRepository(Supabase.Client client, LocalStorageSessionPersistence persistence): IAuthRepository
 {
+    /// <summary>Session so lange vor Ablauf erneuern.</summary>
+    private static readonly TimeSpan RefreshMargin = TimeSpan.FromMinutes(5);
+
+    public const string SessionExpiredMessage = "Sitzung abgelaufen";
+
     public async Task<IResponse> Initialize()
     {
         try
         {
-            // Lädt eine gespeicherte Session und erneuert sie bei Bedarf
-            await client.InitializeAsync();
-            return Response.Success();
-        }
-        catch (GotrueException ex) when (ex.Reason is FailureHint.Reason.InvalidRefreshToken or FailureHint.Reason.ExpiredRefreshToken)
-        {
-            // Abgelaufene Session verwerfen, damit der Benutzer sich neu anmelden kann
-            await Logout();
-            return Response.Failure("Sitzung abgelaufen", ex);
+            // client.InitializeAsync() lädt die gespeicherte Session in Supabase 1.1.1 nicht
+            // (man müsste sich nach jedem Neuladen neu anmelden) – daher selbst laden.
+            client.Auth.LoadSession();
+            return await EnsureFreshSession();
         }
         catch (Exception ex)
         {
+            return Response.Failure(ex.Message, ex);
+        }
+    }
+
+    public async Task<IResponse> EnsureFreshSession()
+    {
+        var session = client.Auth.CurrentSession;
+        if (session is null || string.IsNullOrEmpty(session.AccessToken) || string.IsNullOrEmpty(session.RefreshToken))
+            return Response.Success();
+        if (session.ExpiresAt() > DateTime.UtcNow + RefreshMargin)
+            return Response.Success();
+
+        try
+        {
+            if (session.Expired())
+            {
+                // RefreshSession() verwirft abgelaufene Sessions lokal, ohne den Server zu fragen.
+                // SetSession(…, true) erneuert über den Server mit dem (länger gültigen) Refresh-Token.
+                await client.Auth.SetSession(session.AccessToken, session.RefreshToken, true);
+            }
+            else
+            {
+                await client.Auth.RefreshSession();
+            }
+
+            // Realtime mit dem neuen Token weiterbetreiben
+            try
+            {
+                if (client.Auth.CurrentSession?.AccessToken is { } token)
+                    client.Realtime.SetAuth(token);
+            }
+            catch (Exception)
+            {
+                // Realtime nicht verbunden
+            }
+            return Response.Success();
+        }
+        catch (GotrueException ex) when (ex.Reason is FailureHint.Reason.InvalidRefreshToken or FailureHint.Reason.ExpiredRefreshToken
+                                             or FailureHint.Reason.UserBadLogin
+                                         // Neuere Supabase-Fehlerformate ("refresh_token_not_found", "validation_failed")
+                                         // kennt Gotrue 6.0.3 nicht (Reason = Unknown) – jede 4xx-Antwort heißt: Token ungültig
+                                         || ex.StatusCode is >= 400 and < 500)
+        {
+            // Refresh-Token ungültig (z.B. abgemeldet auf einem anderen Gerät) → neu anmelden
+            await Logout();
+            return Response.Failure(SessionExpiredMessage, ex);
+        }
+        catch (Exception ex)
+        {
+            // Offline oder Server nicht erreichbar: Session behalten (zuletzt geladene Daten bleiben nutzbar)
+            // und später erneut versuchen. SetSession hat sie beim Fehlschlag verworfen → wiederherstellen.
+            if (client.Auth.CurrentSession is null)
+            {
+                persistence.SaveSession(session);
+                client.Auth.LoadSession();
+            }
             return Response.Failure(ex.Message, ex);
         }
     }
